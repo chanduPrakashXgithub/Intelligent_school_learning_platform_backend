@@ -33,7 +33,12 @@ function containsSchoolId(value, visited = new Set()) {
 function hasClientTenantOverride(req) {
     // Check request headers.
     for (const headerName of Object.keys(req.headers)) {
-        if (normalizeKey(headerName) === "schoolid") {
+        const normalizedHeader = normalizeKey(headerName);
+
+        if (
+            normalizedHeader === "schoolid" ||
+            normalizedHeader === "xschoolid"
+        ) {
             return true;
         }
     }

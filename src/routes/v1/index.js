@@ -8,11 +8,13 @@ import authRoutes from
 
 import classesRoutes from
     "../../modules/classes/classes.routes.js";
+import teacherDashboardRoutes from "../../modules/teacher-dashboard/dashboard.routes.js";
 
 const router = Router();
 
 router.use("/health", healthRoutes);
 router.use("/auth", authRoutes);
 router.use("/classes", classesRoutes);
+router.use("/teacher/dashboard", teacherDashboardRoutes);
 
 export default router;

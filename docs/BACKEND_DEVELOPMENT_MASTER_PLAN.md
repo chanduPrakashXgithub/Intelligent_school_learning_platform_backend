@@ -99,12 +99,12 @@ School
 | Module | Title | Primary Responsibility | Data Ownership Rule |
 | :--- | :--- | :--- | :--- |
 | **Module 0** | Shared Backend Foundation | Runtime, MySQL pool, migrations, auth, tenancy, validation, error handling | Owns `schools`, `academic_years`, `classes`, `sections`, `subjects`, `users`, `teacher_assignments` |
-| **Module 1** | Teacher Dashboard | Operational cockpit aggregating daily schedules, tasks, drafts, and alerts | **0 new core tables**; pure read-model projection over Modules 2, 5, 6, 8 |
-| **Module 2** | Teaching Studio | 5-stage lesson builder, presentation editor, animation timeline, immutable versions | Owns `lessons`, `lesson_versions`, `lesson_stages`, `lesson_blocks`, `slide_elements` |
-| **Module 3** | Live Classroom | Real-time classroom delivery, WebSocket slide sync, live polls, doubt queue | Owns `classroom_sessions`, `classroom_participants`, `classroom_polls`, `classroom_questions` |
-| **Module 4** | My Classes & Students | Authorized section rosters, student search, student learning profiles | **0 new core tables**; read-only projection over `classes`, `sections`, `users` |
+| **Module 1** | Teacher Dashboard | Operational cockpit aggregating daily schedules, tasks, drafts, and alerts | **0 new core tables**; pure read-model projection over Modules 2, 3, 4, 5 |
+| **Module 2** | My Classes & Students | Authorized section rosters, student search, student learning profiles | Owns `student_enrollments`, `student_profiles` |
+| **Module 3** | Teacher Timetable & Calendar | Weekly recurring schedules, date exceptions, room allocations, school timezone | Owns `timetable_entries`, `timetable_exceptions`, `calendar_events` |
+| **Module 4** | Teaching Studio | 5-stage lesson builder, presentation editor, animation timeline, immutable versions | Owns `lessons`, `lesson_versions`, `lesson_stages`, `lesson_blocks`, `slide_elements` |
 | **Module 5** | Assessment Management | 12 question types, rubrics, section scheduling, attempts, auto/manual grading | Owns `assessments`, `assessment_versions`, `assessment_questions`, `student_attempts`, `grades` |
-| **Module 6** | Teacher Timetable & Calendar | Weekly recurring schedules, date exceptions, room allocations, school timezone | Owns `timetable_entries`, `timetable_exceptions`, `calendar_events` |
+| **Module 6** | Live Classroom | Real-time classroom delivery, WebSocket slide sync, live polls, doubt queue | Owns `classroom_sessions`, `classroom_participants`, `classroom_polls`, `classroom_questions` |
 | **Module 7** | Learning Performance & Analytics | Topic mastery heatmaps, concept gaps, review queues, evidence-based metrics | Read-oriented engine consuming completed assessments and live poll telemetry |
 | **Module 8** | Communication & Notifications | Direct messages, class broadcasts, school announcements, alert inbox | Owns `conversations`, `messages`, `notifications`, `notification_preferences` |
 | **Module 9** | Teaching Resources | Central approved curriculum assets, media attachments, pre-signed upload tickets | Shares `content_items` and `media_assets` with Teaching Studio |
@@ -118,31 +118,32 @@ School
 Module 0: Shared Backend Foundation [COMPLETED & AUDITED]
    │
    ▼
-Module 1: Core Academic Models & Curriculum Structure (Units, Chapters, Topics)
+Module 1: Teacher Dashboard [COMPLETED & AUDITED]
    │
    ▼
-Module 2: Teaching Studio (5-Stage Builder & Immutable Versioning)
+Module 2: My Classes & Students [PLANNED — NOT IMPLEMENTED]
    │
    ▼
-Module 6: Teacher Timetable & Calendar (Occurrence Expansion & Exception Engine)
+Module 3: Teacher Timetable & Calendar [PENDING]
    │
    ▼
-Module 4: My Classes & Students (Authorized Rosters & Safe Search)
-   │
-   ▼
-Module 1: Teacher Dashboard (Consolidated Read-Time Aggregator)
+Module 4: Teaching Studio (5-Stage Builder & Immutable Versioning)
    │
    ▼
 Module 5: Assessment Management (Question Bank, Rubrics & Grading)
    │
    ▼
-Module 3: Live Classroom (WebSocket Gateway & Delivery Engine)
+Module 6: Live Classroom (WebSocket Gateway & Delivery Engine)
    │
    ▼
 Module 7: Learning Performance & Analytics (Mastery & Intervention Queues)
    │
    ▼
 Module 8 & 9: Communication, Notifications & Teaching Resources
+   │
+   ▼
+Module 10: Teacher Profile, Settings & Production Hardening
+```
    │
    ▼
 Module 10: Teacher Profile, Settings & Production Hardening

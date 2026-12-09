@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node --test test/security.test.js test/validation.test.js test/api.test.js",
+    "test": "node --test test/security.test.js test/validation.test.js test/api.test.js test/dashboard.test.js test/teacher-dashboard/adapters.test.js test/teacher-dashboard/dashboard.service.test.js test/teacher-dashboard/dashboard.validator.test.js",
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "dev:nodemon": "nodemon src/server.js",

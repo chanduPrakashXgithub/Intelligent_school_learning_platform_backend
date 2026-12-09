@@ -98,7 +98,8 @@ Client HTTP Request (e.g. GET /api/v1/classes/sections/1)
 
 ## 4. Module Verification Summary
 
-- **Total Unit & Integration Tests**: 18 passing
+- **Total Foundation Unit & Integration Tests**: 18 passing (test/security.test.js, test/validation.test.js, test/api.test.js)
+- **Cumulative Repository Test Suite**: 57 passing tests across Module 0 and Module 1
 - **Database Rollback Integrity**: Verified via `scripts/check-db.js`
 - **Multi-Tenant Repository Isolation**: Verified via `scripts/test-tenant.js`
 - **Migration & Idempotency**: Verified via `scripts/migrate.js`
