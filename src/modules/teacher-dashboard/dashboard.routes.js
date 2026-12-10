@@ -1,4 +1,3 @@
-
 import { Router } from "express";
 
 import { USER_ROLES } from "../../config/constants.js";
@@ -10,88 +9,73 @@ import { validate } from "../../middlewares/validate.middleware.js";
 
 import {
     dashboardQuerySchema,
+    summaryQuerySchema,
     todayQuerySchema,
     upcomingQuerySchema,
     pendingWorkQuerySchema,
     alertsQuerySchema
 } from "./dashboard.validator.js";
 
-import {
-    getDashboard,
-    getTodayDashboard,
-    getUpcomingDashboard,
-    getPendingWorkDashboard,
-    getAlertsDashboard
-} from "./dashboard.controller.js";
-
-const router = Router();
+import * as defaultController from "./dashboard.controller.js";
 
 /**
- * Shared security middleware.
- *
- * 1. Authenticate the JWT.
- * 2. Establish tenant context from authenticated identity.
- * 3. Restrict access to teachers.
+ * Build Teacher Dashboard router with optional controller DI for HTTP tests.
  */
-const teacherMiddleware = [
-    authenticate,
-    tenantContext,
-    authorizeRole(USER_ROLES.TEACHER)
-];
+export function createTeacherDashboardRouter(
+    controller = defaultController,
+    middlewareOverrides = {}
+) {
+    const router = Router();
 
-/**
- * GET /api/v1/teacher/dashboard
- * Complete dashboard aggregation.
- */
-router.get(
-    "/",
-    ...teacherMiddleware,
-    validate(dashboardQuerySchema),
-    getDashboard
-);
+    const teacherMiddleware = [
+        middlewareOverrides.authenticate ?? authenticate,
+        middlewareOverrides.tenantContext ?? tenantContext,
+        middlewareOverrides.authorizeTeacher ?? authorizeRole(USER_ROLES.TEACHER)
+    ];
 
-/**
- * GET /api/v1/teacher/dashboard/today
- * Today's timetable and metrics.
- */
-router.get(
-    "/today",
-    ...teacherMiddleware,
-    validate(todayQuerySchema),
-    getTodayDashboard
-);
+    router.get(
+        "/",
+        ...teacherMiddleware,
+        validate(dashboardQuerySchema),
+        controller.getDashboard
+    );
 
-/**
- * GET /api/v1/teacher/dashboard/upcoming
- * Upcoming timetable entries.
- */
-router.get(
-    "/upcoming",
-    ...teacherMiddleware,
-    validate(upcomingQuerySchema),
-    getUpcomingDashboard
-);
+    router.get(
+        "/summary",
+        ...teacherMiddleware,
+        validate(summaryQuerySchema),
+        controller.getSummaryDashboard
+    );
 
-/**
- * GET /api/v1/teacher/dashboard/pending-work
- * Pending lesson preparation and grading tasks.
- */
-router.get(
-    "/pending-work",
-    ...teacherMiddleware,
-    validate(pendingWorkQuerySchema),
-    getPendingWorkDashboard
-);
+    router.get(
+        "/today",
+        ...teacherMiddleware,
+        validate(todayQuerySchema),
+        controller.getTodayDashboard
+    );
 
-/**
- * GET /api/v1/teacher/dashboard/alerts
- * Teacher notifications and unread count.
- */
-router.get(
-    "/alerts",
-    ...teacherMiddleware,
-    validate(alertsQuerySchema),
-    getAlertsDashboard
-);
+    router.get(
+        "/upcoming",
+        ...teacherMiddleware,
+        validate(upcomingQuerySchema),
+        controller.getUpcomingDashboard
+    );
 
-export default router;
+    router.get(
+        "/pending-work",
+        ...teacherMiddleware,
+        validate(pendingWorkQuerySchema),
+        controller.getPendingWorkDashboard
+    );
+
+    router.get(
+        "/alerts",
+        ...teacherMiddleware,
+        validate(alertsQuerySchema),
+        controller.getAlertsDashboard
+    );
+
+    return router;
+}
+
+export default createTeacherDashboardRouter();

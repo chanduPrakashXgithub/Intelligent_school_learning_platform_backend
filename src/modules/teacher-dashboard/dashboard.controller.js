@@ -1,20 +1,10 @@
-
 import { ApiResponse } from "../../core/http/response.js";
 
-import {
-    assembleDashboard,
-    getTeacherBaseContext,
-    getTodaySchedule,
-    getUpcomingSchedule,
-    getPendingTasks,
-    getAlerts
-} from "./dashboard.service.js";
+import * as defaultService from "./dashboard.service.js";
 
 /**
- * Extract authenticated identity.
- *
- * These values must come from authentication middleware.
- * Never accept schoolId or teacherId from request query/body.
+ * Extract authenticated identity strictly from middleware context.
+ * Never trust schoolId, teacherId, or userId from client input.
  */
 const getAuthenticatedContext = (req) => {
     return {
@@ -24,246 +14,221 @@ const getAuthenticatedContext = (req) => {
     };
 };
 
-/**
- * Pagination helper.
- *
- * Note: This currently paginates the items returned by the service.
- * When upstream modules are implemented, database-level pagination
- * should be handled by their adapters/repositories.
- */
-const paginateItems = (items, page, limit) => {
-    const total = items.length;
-    const totalPages = Math.ceil(total / limit);
-    const offset = (page - 1) * limit;
+export const createDashboardController = (service = defaultService) => {
+    /**
+     * GET /api/v1/teacher/dashboard
+     * Complete dashboard aggregation.
+     */
+    const getDashboard = async (req, res, next) => {
+        try {
+            const { schoolId, teacherId, userId } = getAuthenticatedContext(req);
+            const {
+                date,
+                upcomingDays,
+                taskLimit,
+                notificationLimit
+            } = req.validated.query;
+
+            const dashboard = await service.assembleDashboard({
+                schoolId,
+                teacherId,
+                userId,
+                date,
+                upcomingDays,
+                taskLimit,
+                notificationLimit
+            });
+
+            return ApiResponse.success(res, dashboard);
+        } catch (error) {
+            return next(error);
+        }
+    };
+
+    /**
+     * GET /api/v1/teacher/dashboard/summary
+     * Summary KPI counts and source health statuses.
+     */
+    const getSummaryDashboard = async (req, res, next) => {
+        try {
+            const { schoolId, teacherId, userId } = getAuthenticatedContext(req);
+            const { date } = req.validated.query;
+
+            const summary = await service.getDashboardSummary({
+                schoolId,
+                teacherId,
+                userId,
+                date
+            });
+
+            return ApiResponse.success(res, summary);
+        } catch (error) {
+            return next(error);
+        }
+    };
+
+    /**
+     * GET /api/v1/teacher/dashboard/today
+     * Today's schedule, active assigned sections, and session metrics.
+     */
+    const getTodayDashboard = async (req, res, next) => {
+        try {
+            const { schoolId, teacherId } = getAuthenticatedContext(req);
+            const { date } = req.validated.query;
+
+            const baseContext = await service.getTeacherBaseContext({
+                schoolId,
+                teacherId,
+                date
+            });
+
+            const today = await service.getTodaySchedule({
+                schoolId,
+                teacherId,
+                date: baseContext.resolvedDate,
+                schoolTimezone: baseContext.schoolTimezone
+            });
+
+            return ApiResponse.success(res, {
+                date: baseContext.resolvedDate,
+                timezone: baseContext.schoolTimezone,
+                academicYear: baseContext.academicYear,
+                assignedSections: baseContext.assignedSections,
+                classes: today.items,
+                metrics: today.metrics,
+                sourceStatus: today.sourceStatus
+            });
+        } catch (error) {
+            return next(error);
+        }
+    };
+
+    /**
+     * GET /api/v1/teacher/dashboard/upcoming
+     * Upcoming timetable commitments with bounded window and pagination.
+     */
+    const getUpcomingDashboard = async (req, res, next) => {
+        try {
+            const { schoolId, teacherId } = getAuthenticatedContext(req);
+            const {
+                fromDate,
+                days,
+                page,
+                limit
+            } = req.validated.query;
+
+            const dateContext = await service.getTeacherDateContext({
+                schoolId,
+                teacherId,
+                date: fromDate
+            });
+
+            const resolvedFromDate = fromDate ?? dateContext.resolvedDate;
+
+            const upcoming = await service.getUpcomingSchedule({
+                schoolId,
+                teacherId,
+                fromDate: resolvedFromDate,
+                days,
+                page,
+                limit,
+                schoolTimezone: dateContext.schoolTimezone
+            });
+
+            return ApiResponse.success(res, {
+                fromDate: resolvedFromDate,
+                toDate: upcoming.toDate,
+                days,
+                classes: upcoming.items,
+                pagination: upcoming.pagination,
+                sourceStatus: upcoming.sourceStatus
+            });
+        } catch (error) {
+            return next(error);
+        }
+    };
+
+    /**
+     * GET /api/v1/teacher/dashboard/pending-work
+     * Filtered, deduplicated and paginated teacher backlog.
+     */
+    const getPendingWorkDashboard = async (req, res, next) => {
+        try {
+            const { schoolId, teacherId } = getAuthenticatedContext(req);
+            const {
+                category,
+                priority,
+                page,
+                limit
+            } = req.validated.query;
+
+            const pending = await service.getPendingTasks({
+                schoolId,
+                teacherId,
+                category,
+                priority,
+                page,
+                limit
+            });
+
+            return ApiResponse.success(res, {
+                tasks: pending.tasks,
+                metrics: pending.metrics,
+                pagination: pending.pagination,
+                sourceStatus: pending.sourceStatus
+            });
+        } catch (error) {
+            return next(error);
+        }
+    };
+
+    /**
+     * GET /api/v1/teacher/dashboard/alerts
+     * Filtered and paginated teacher notifications without mutating read state.
+     */
+    const getAlertsDashboard = async (req, res, next) => {
+        try {
+            const { schoolId, userId } = getAuthenticatedContext(req);
+            const {
+                unreadOnly,
+                page,
+                limit
+            } = req.validated.query;
+
+            const alerts = await service.getAlerts({
+                schoolId,
+                userId,
+                unreadOnly: unreadOnly === "true",
+                page,
+                limit
+            });
+
+            return ApiResponse.success(res, {
+                unreadCount: alerts.unreadCount,
+                notifications: alerts.items,
+                pagination: alerts.pagination,
+                sourceStatus: alerts.sourceStatus
+            });
+        } catch (error) {
+            return next(error);
+        }
+    };
 
     return {
-        items: items.slice(offset, offset + limit),
-        pagination: {
-            page,
-            limit,
-            total,
-            totalPages,
-            hasNextPage: page < totalPages,
-            hasPreviousPage: page > 1
-        }
+        getDashboard,
+        getSummaryDashboard,
+        getTodayDashboard,
+        getUpcomingDashboard,
+        getPendingWorkDashboard,
+        getAlertsDashboard
     };
 };
 
-/**
- * GET /api/v1/teacher/dashboard
- *
- * Returns the aggregated teacher dashboard.
- */
-export const getDashboard = async (req, res, next) => {
-    try {
-        const { schoolId, teacherId } = getAuthenticatedContext(req);
-        const {
-            date,
-            upcomingDays,
-            taskLimit,
-            notificationLimit
-        } = req.validated.query;
+const defaultController = createDashboardController();
 
-        const dashboard = await assembleDashboard({
-            schoolId,
-            teacherId,
-            date,
-            upcomingDays,
-            taskLimit,
-            notificationLimit
-        });
-
-        return ApiResponse.success(res, dashboard);
-    } catch (error) {
-        return next(error);
-    }
-};
-
-/**
- * GET /api/v1/teacher/dashboard/today
- *
- * Returns today's schedule and metrics.
- */
-export const getTodayDashboard = async (req, res, next) => {
-    try {
-        const { schoolId, teacherId } = getAuthenticatedContext(req);
-        const { date } = req.validated.query;
-
-        const baseContext = await getTeacherBaseContext({
-            schoolId,
-            teacherId,
-            date
-        });
-
-        const today = await getTodaySchedule({
-            schoolId,
-            teacherId,
-            date: baseContext.resolvedDate
-        });
-
-        return ApiResponse.success(res, {
-            date: baseContext.resolvedDate,
-            timezone: baseContext.schoolTimezone ?? baseContext.timezone,
-            academicYear: baseContext.academicYear,
-            assignedSections: baseContext.assignedSections,
-            classes: today.items,
-            metrics: today.metrics,
-            sourceStatus: today.sourceStatus
-        });
-    } catch (error) {
-        return next(error);
-    }
-};
-
-/**
- * GET /api/v1/teacher/dashboard/upcoming
- *
- * Returns upcoming timetable entries.
- */
-export const getUpcomingDashboard = async (req, res, next) => {
-    try {
-        const { schoolId, teacherId } = getAuthenticatedContext(req);
-
-        const {
-            fromDate,
-            days,
-            page,
-            limit
-        } = req.validated.query;
-
-        const baseContext = await getTeacherBaseContext({
-            schoolId,
-            teacherId,
-            date: fromDate
-        });
-
-        const upcoming = await getUpcomingSchedule({
-            schoolId,
-            teacherId,
-            fromDate: fromDate ?? baseContext.resolvedDate,
-            days
-        });
-
-        const result = paginateItems(
-            upcoming.items,
-            page,
-            limit
-        );
-
-        return ApiResponse.success(res, {
-            fromDate: fromDate ?? baseContext.resolvedDate,
-            days,
-            classes: result.items,
-            pagination: result.pagination,
-            sourceStatus: upcoming.sourceStatus
-        });
-    } catch (error) {
-        return next(error);
-    }
-};
-
-/**
- * GET /api/v1/teacher/dashboard/pending-work
- *
- * Returns pending lesson preparation and grading tasks.
- */
-export const getPendingWorkDashboard = async (req, res, next) => {
-    try {
-        const { schoolId, teacherId } = getAuthenticatedContext(req);
-
-        const {
-            category,
-            priority,
-            page,
-            limit
-        } = req.validated.query;
-
-        // Fetch the maximum supported task batch before applying filters.
-        const pending = await getPendingTasks({
-            schoolId,
-            teacherId,
-            limit: 50
-        });
-
-        let tasks = pending.tasks;
-
-        if (category) {
-            tasks = tasks.filter(
-                (task) => task.category === category
-            );
-        }
-
-        if (priority) {
-            tasks = tasks.filter(
-                (task) => task.priority === priority
-            );
-        }
-
-        const result = paginateItems(
-            tasks,
-            page,
-            limit
-        );
-
-        return ApiResponse.success(res, {
-            tasks: result.items,
-            metrics: pending.metrics,
-            pagination: result.pagination,
-            sourceStatus: pending.sourceStatus
-        });
-    } catch (error) {
-        return next(error);
-    }
-};
-
-/**
- * GET /api/v1/teacher/dashboard/alerts
- *
- * Returns teacher notifications and unread count.
- */
-export const getAlertsDashboard = async (req, res, next) => {
-    try {
-        const {
-            schoolId,
-            userId
-        } = getAuthenticatedContext(req);
-
-        const {
-            unreadOnly,
-            page,
-            limit
-        } = req.validated.query;
-
-        const alerts = await getAlerts({
-            schoolId,
-            userId,
-            limit: 20
-        });
-
-        let notifications = alerts.items;
-
-        if (unreadOnly) {
-            notifications = notifications.filter((notification) => {
-                return (
-                    notification.isRead === false ||
-                    notification.isRead === 0
-                );
-            });
-        }
-
-        const result = paginateItems(
-            notifications,
-            page,
-            limit
-        );
-
-        return ApiResponse.success(res, {
-            unreadCount: alerts.unreadCount,
-            notifications: result.items,
-            pagination: result.pagination,
-            sourceStatus: alerts.sourceStatus
-        });
-    } catch (error) {
-        return next(error);
-    }
-};
+export const getDashboard = defaultController.getDashboard;
+export const getSummaryDashboard = defaultController.getSummaryDashboard;
+export const getTodayDashboard = defaultController.getTodayDashboard;
+export const getUpcomingDashboard = defaultController.getUpcomingDashboard;
+export const getPendingWorkDashboard = defaultController.getPendingWorkDashboard;
+export const getAlertsDashboard = defaultController.getAlertsDashboard;

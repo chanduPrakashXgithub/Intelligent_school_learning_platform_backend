@@ -1,56 +1,50 @@
 
-/*
- * Timetable Adapter
- *
- * Responsibility:
- * Integrate Teacher Dashboard with the Timetable module.
- *
- * Current status:
- * Timetable module has not been implemented yet.
- *
- * Future responsibility:
- * Retrieve real timetable occurrences and metrics.
- */
+import { teacherTimetableService } from "../../teacher-timetable/timetable.service.js";
 
-function unavailableResult(operation) {
+function unavailableResult(operation, reason = "UPSTREAM_UNAVAILABLE") {
     return {
         status: "UNAVAILABLE",
         data: null,
-        reason: "UPSTREAM_MODULE_NOT_IMPLEMENTED",
+        reason,
         operation
     };
 }
 
-/*
- * Retrieve the teacher's daily timetable.
- */
-export async function getDailySchedule(
-    schoolId,
-    teacherId,
-    date
-) {
-    return unavailableResult("getDailySchedule");
+export async function getDailySchedule(schoolId, teacherId, date) {
+    try {
+        const items = await teacherTimetableService.getDailyScheduleForDashboard(schoolId, teacherId, date);
+        return {
+            status: "SUCCESS",
+            data: items,
+            operation: "getDailySchedule"
+        };
+    } catch {
+        return unavailableResult("getDailySchedule");
+    }
 }
 
-/*
- * Retrieve upcoming timetable occurrences.
- */
-export async function getUpcomingSchedule(
-    schoolId,
-    teacherId,
-    fromDate,
-    days
-) {
-    return unavailableResult("getUpcomingSchedule");
+export async function getUpcomingSchedule(schoolId, teacherId, fromDate, days, _options = {}) {
+    try {
+        const items = await teacherTimetableService.getUpcomingScheduleForDashboard(schoolId, teacherId, fromDate, days);
+        return {
+            status: "SUCCESS",
+            data: items,
+            operation: "getUpcomingSchedule"
+        };
+    } catch {
+        return unavailableResult("getUpcomingSchedule");
+    }
 }
 
-/*
- * Retrieve today's timetable metrics.
- */
-export async function getTodayMetrics(
-    schoolId,
-    teacherId,
-    date
-) {
-    return unavailableResult("getTodayMetrics");
+export async function getTodayMetrics(schoolId, teacherId, date) {
+    try {
+        const metrics = await teacherTimetableService.getTodayMetricsForDashboard(schoolId, teacherId, date);
+        return {
+            status: "SUCCESS",
+            data: metrics,
+            operation: "getTodayMetrics"
+        };
+    } catch {
+        return unavailableResult("getTodayMetrics");
+    }
 }

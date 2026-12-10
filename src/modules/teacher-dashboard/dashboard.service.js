@@ -1,3 +1,4 @@
+import { NotFoundError } from "../../core/errors/not-found.error.js";
 
 import {
     getTeacherProfileAndSchool,
@@ -26,27 +27,33 @@ import {
     getRecentAlerts
 } from "./adapters/notification.adapter.js";
 
-const DEFAULT_TIMEZONE = "Asia/Kolkata";
+import {
+    getTodaySessionMetrics
+} from "./adapters/classroom.adapter.js";
 
-const getSchoolDate = (timeZone, date = new Date()) => {
-    const parts = new Intl.DateTimeFormat("en-CA", {
-        timeZone,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit"
-    }).formatToParts(date);
+import {
+    resolveDashboardPreferences,
+    validateDashboardPreferences,
+    DEFAULT_DASHBOARD_PREFERENCES
+} from "./adapters/preferences.adapter.js";
 
-    const values = Object.fromEntries(
-        parts.map(({ type, value }) => [type, value])
-    );
+import {
+    DEFAULT_TIMEZONE,
+    resolveSafeTimezone,
+    getSchoolDate,
+    addDaysIsoDate,
+    buildPaginationMeta,
+    paginateItems,
+    normalizeScheduleItems,
+    normalizeDraftTasks,
+    normalizeGradingTasks,
+    deduplicateAndSortTasks,
+    normalizeAlertItems,
+    buildQuickActions
+} from "./dashboard.helpers.js";
 
-    return `${values.year}-${values.month}-${values.day}`;
-};
+export { DEFAULT_TIMEZONE };
 
-/**
- * Returns null for rejected promises and explicitly unavailable adapters.
- * Supports both raw adapter values and { status, data } adapter results.
- */
 const getAvailableValue = (result) => {
     if (result.status === "rejected") {
         return null;
@@ -57,7 +64,7 @@ const getAvailableValue = (result) => {
     if (
         value &&
         typeof value === "object" &&
-        value.status === "UNAVAILABLE"
+        (value.status === "UNAVAILABLE" || value.status === "DEFERRED")
     ) {
         return null;
     }
@@ -99,13 +106,6 @@ const getOperationStatus = (result) => {
     return "SUCCESS";
 };
 
-/**
- * Combines statuses for operations belonging to the same source.
- *
- * All unavailable -> UNAVAILABLE
- * All successful  -> SUCCESS
- * Mixed results   -> PARTIAL
- */
 const combineSourceStatuses = (statuses) => {
     if (statuses.every((status) => status === "UNAVAILABLE")) {
         return "UNAVAILABLE";
@@ -134,6 +134,17 @@ const getArray = (value) => {
     return [];
 };
 
+const hasExplicitTotal = (value) => {
+    return (
+        value &&
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        typeof value.total === "number" &&
+        Number.isFinite(value.total) &&
+        value.total >= 0
+    );
+};
+
 const getNumber = (value, key) => {
     if (
         value &&
@@ -146,27 +157,6 @@ const getNumber = (value, key) => {
     return null;
 };
 
-/**
- * Only include draft records that contain enough identity and display
- * information to form a normalized task.
- *
- * actionPath is a fixed internal route, never supplied by an adapter.
- */
-const normalizeDraftTasks = (drafts) => {
-    return drafts
-        .filter((draft) => draft?.id != null && draft?.title)
-        .map((draft) => ({
-            publicId: String(draft.publicId ?? draft.id),
-            title: draft.title,
-            category: "LESSON_PREPARATION",
-            sourceModule: "TEACHING_STUDIO",
-            dueAt: draft.dueAt ?? null,
-            priority: draft.priority ?? "MEDIUM",
-            status: "OPEN",
-            actionPath: "/teacher/studio/create"
-        }));
-};
-
 const getMetricIfAvailable = (sourceStatus, value, key) => {
     if (sourceStatus === "UNAVAILABLE") {
         return null;
@@ -175,10 +165,12 @@ const getMetricIfAvailable = (sourceStatus, value, key) => {
     return getNumber(value, key);
 };
 
-/**
- * Dependency injection makes the service independently testable.
- * Production uses the real repository and adapter implementations.
- */
+const formatTeacherProfile = (profile) => ({
+    id: String(profile.teacherId),
+    name: profile.teacherName,
+    email: profile.teacherEmail
+});
+
 export const createDashboardService = (dependencies = {}) => {
     const repository = {
         getTeacherProfileAndSchool,
@@ -197,14 +189,43 @@ export const createDashboardService = (dependencies = {}) => {
         getPendingGradingTasks,
         getUnreadCount,
         getRecentAlerts,
+        getTodaySessionMetrics,
+        resolveDashboardPreferences,
         ...dependencies.adapters
     };
 
     /**
-     * Load mandatory local context.
-     *
-     * The authenticated teacher and school IDs must be passed by
-     * the controller from req.user and req.context.
+     * Lightweight teacher + school timezone context without loading full
+     * academic year or section assignments when unnecessary (e.g., /upcoming).
+     */
+    const getTeacherDateContext = async ({
+        schoolId,
+        teacherId,
+        date
+    }) => {
+        const profile = await repository.getTeacherProfileAndSchool(
+            schoolId,
+            teacherId
+        );
+
+        if (!profile) {
+            throw new NotFoundError(
+                "Authenticated teacher context could not be resolved"
+            );
+        }
+
+        const schoolTimezone = resolveSafeTimezone(profile.schoolTimezone);
+        const resolvedDate = date ?? getSchoolDate(schoolTimezone);
+
+        return {
+            teacher: formatTeacherProfile(profile),
+            schoolTimezone,
+            resolvedDate
+        };
+    };
+
+    /**
+     * Load mandatory local teacher, school timezone, academic year & sections.
      */
     const getTeacherBaseContext = async ({
         schoolId,
@@ -217,12 +238,12 @@ export const createDashboardService = (dependencies = {}) => {
         ]);
 
         if (!profile) {
-            throw new Error(
+            throw new NotFoundError(
                 "Authenticated teacher context could not be resolved"
             );
         }
 
-        const schoolTimezone = DEFAULT_TIMEZONE;
+        const schoolTimezone = resolveSafeTimezone(profile.schoolTimezone);
         const resolvedDate = date ?? getSchoolDate(schoolTimezone);
 
         const assignedSections = academicYear
@@ -235,11 +256,7 @@ export const createDashboardService = (dependencies = {}) => {
             : [];
 
         return {
-            teacher: {
-                id: String(profile.teacherId),
-                name: profile.teacherName,
-                email: profile.teacherEmail
-            },
+            teacher: formatTeacherProfile(profile),
             schoolTimezone,
             academicYear: academicYear
                 ? {
@@ -253,104 +270,208 @@ export const createDashboardService = (dependencies = {}) => {
     };
 
     /**
-     * Today's timetable and timetable metrics.
+     * Today's timetable and session completion metrics.
      */
     const getTodaySchedule = async ({
         schoolId,
         teacherId,
-        date
+        date,
+        schoolTimezone = DEFAULT_TIMEZONE
     }) => {
         const results = await Promise.allSettled([
             adapters.getDailySchedule(schoolId, teacherId, date),
-            adapters.getTodayMetrics(schoolId, teacherId, date)
+            adapters.getTodayMetrics(schoolId, teacherId, date),
+            adapters.getTodaySessionMetrics(schoolId, teacherId, date)
         ]);
 
-        const [scheduleResult, metricsResult] = results;
+        const [scheduleResult, metricsResult, sessionMetricsResult] = results;
 
         const schedule = getAvailableValue(scheduleResult);
         const metrics = getAvailableValue(metricsResult);
+        const sessionMetrics = getAvailableValue(sessionMetricsResult);
+
+        const normalizedItems = normalizeScheduleItems(
+            getArray(schedule),
+            schoolTimezone
+        );
+
+        const timetableStatuses = [
+            getOperationStatus(scheduleResult),
+            getOperationStatus(metricsResult)
+        ];
+
+        const classroomCompleted = getMetricIfAvailable(
+            getOperationStatus(sessionMetricsResult),
+            sessionMetrics,
+            "completedClasses"
+        );
+
+        const mergedMetrics = metrics
+            ? {
+                ...metrics,
+                completedClasses:
+                    classroomCompleted !== null
+                        ? classroomCompleted
+                        : getNumber(metrics, "completedClasses")
+            }
+            : classroomCompleted !== null
+                ? { completedClasses: classroomCompleted }
+                : null;
 
         return {
-            items: getArray(schedule),
-            metrics,
-            sourceStatus: combineSourceStatuses(
-                results.map(getOperationStatus)
-            )
+            items: normalizedItems,
+            metrics: mergedMetrics,
+            completedClasses: classroomCompleted,
+            sourceStatus: combineSourceStatuses(timetableStatuses)
         };
     };
 
     /**
-     * Upcoming timetable occurrences.
+     * Upcoming timetable occurrences with explicit date window and pagination.
      */
     const getUpcomingSchedule = async ({
         schoolId,
         teacherId,
         fromDate,
-        days
+        days = 7,
+        page = 1,
+        limit = 20,
+        schoolTimezone = DEFAULT_TIMEZONE
     }) => {
-        const result = await Promise.allSettled([
+        const toDate = addDaysIsoDate(fromDate, days - 1);
+
+        const [result] = await Promise.allSettled([
             adapters.getUpcomingSchedule(
                 schoolId,
                 teacherId,
                 fromDate,
-                days
+                days,
+                { toDate, page, limit }
             )
         ]);
 
-        const value = getAvailableValue(result[0]);
+        const sourceStatus = getOperationStatus(result);
+        const value = getAvailableValue(result);
+        const normalized = normalizeScheduleItems(
+            getArray(value),
+            schoolTimezone
+        );
+
+        const paged = hasExplicitTotal(value)
+            ? {
+                items: normalized,
+                pagination: buildPaginationMeta(value.total, page, limit)
+            }
+            : paginateItems(normalized, page, limit);
 
         return {
-            items: getArray(value),
-            sourceStatus: getOperationStatus(result[0])
+            items: paged.items,
+            total: paged.pagination.total,
+            pagination: paged.pagination,
+            toDate,
+            sourceStatus
         };
     };
 
     /**
-     * Combine Teaching Studio drafts and assessment grading tasks.
+     * Combine, deduplicate, filter, sort and paginate Teaching Studio drafts
+     * and assessment grading tasks without premature slicing.
      */
     const getPendingTasks = async ({
         schoolId,
         teacherId,
-        limit
+        category,
+        priority,
+        page = 1,
+        limit = 20
     }) => {
-        const results = await Promise.allSettled([
-            adapters.getLessonMetrics(schoolId, teacherId),
-            adapters.getRecentDrafts(schoolId, teacherId, limit),
-            adapters.getGradingMetrics(schoolId, teacherId),
-            adapters.getPendingGradingTasks(schoolId, teacherId, limit)
-        ]);
+        const includeDrafts = !category || category === "LESSON_PREPARATION";
+        const includeGrading = !category || category === "ASSESSMENT_GRADING";
+
+        const adapterOptions = { category, priority, page, limit };
 
         const [
             lessonMetricsResult,
             draftsResult,
             gradingMetricsResult,
             gradingTasksResult
-        ] = results;
+        ] = await Promise.allSettled([
+            adapters.getLessonMetrics(schoolId, teacherId),
+            includeDrafts
+                ? adapters.getRecentDrafts(
+                    schoolId,
+                    teacherId,
+                    null,
+                    adapterOptions
+                )
+                : Promise.resolve([]),
+            adapters.getGradingMetrics(schoolId, teacherId),
+            includeGrading
+                ? adapters.getPendingGradingTasks(
+                    schoolId,
+                    teacherId,
+                    null,
+                    adapterOptions
+                )
+                : Promise.resolve([])
+        ]);
 
         const lessonMetrics = getAvailableValue(lessonMetricsResult);
-        const drafts = getAvailableValue(draftsResult);
+        const draftsValue = getAvailableValue(draftsResult);
         const gradingMetrics = getAvailableValue(gradingMetricsResult);
-        const gradingTasks = getAvailableValue(gradingTasksResult);
+        const gradingValue = getAvailableValue(gradingTasksResult);
 
-        const teachingStudioStatus = combineSourceStatuses([
-            getOperationStatus(lessonMetricsResult),
-            getOperationStatus(draftsResult)
-        ]);
+        const teachingStudioStatus = includeDrafts
+            ? combineSourceStatuses([
+                getOperationStatus(lessonMetricsResult),
+                getOperationStatus(draftsResult)
+            ])
+            : getOperationStatus(lessonMetricsResult);
 
-        const assessmentStatus = combineSourceStatuses([
-            getOperationStatus(gradingMetricsResult),
-            getOperationStatus(gradingTasksResult)
-        ]);
-
-        const tasks = [
-            ...normalizeDraftTasks(getArray(drafts)),
-            ...getArray(gradingTasks)
-        ].slice(0, limit);
+        const assessmentStatus = includeGrading
+            ? combineSourceStatuses([
+                getOperationStatus(gradingMetricsResult),
+                getOperationStatus(gradingTasksResult)
+            ])
+            : getOperationStatus(gradingMetricsResult);
 
         const sourceStatus = combineSourceStatuses([
             teachingStudioStatus,
             assessmentStatus
         ]);
+
+        const normalizedDrafts = includeDrafts
+            ? normalizeDraftTasks(getArray(draftsValue))
+            : [];
+        const normalizedGrading = includeGrading
+            ? normalizeGradingTasks(getArray(gradingValue))
+            : [];
+
+        let combined = deduplicateAndSortTasks([
+            ...normalizedDrafts,
+            ...normalizedGrading
+        ]);
+
+        if (category) {
+            combined = combined.filter((task) => task.category === category);
+        }
+
+        if (priority) {
+            combined = combined.filter((task) => task.priority === priority);
+        }
+
+        const singleSourcePrePaginated =
+            category === "LESSON_PREPARATION" && hasExplicitTotal(draftsValue)
+                ? {
+                    items: combined,
+                    pagination: buildPaginationMeta(draftsValue.total, page, limit)
+                }
+                : category === "ASSESSMENT_GRADING" && hasExplicitTotal(gradingValue)
+                    ? {
+                        items: combined,
+                        pagination: buildPaginationMeta(gradingValue.total, page, limit)
+                    }
+                    : paginateItems(combined, page, limit);
 
         const metrics = {
             draftLessons: getMetricIfAvailable(
@@ -366,7 +487,8 @@ export const createDashboardService = (dependencies = {}) => {
         };
 
         return {
-            tasks,
+            tasks: singleSourcePrePaginated.items,
+            pagination: singleSourcePrePaginated.pagination,
             lessonMetrics,
             gradingMetrics,
             teachingStudioStatus,
@@ -377,27 +499,53 @@ export const createDashboardService = (dependencies = {}) => {
     };
 
     /**
-     * Fetch unread notification count and recent alerts.
+     * Fetch unread notification count and paginated alerts without mutating state.
      */
     const getAlerts = async ({
         schoolId,
         userId,
-        limit
+        unreadOnly = true,
+        page = 1,
+        limit = 20
     }) => {
+        const onlyUnread = unreadOnly !== false && unreadOnly !== "false";
+        const adapterOptions = { unreadOnly: onlyUnread, page, limit };
+
         const results = await Promise.allSettled([
             adapters.getUnreadCount(schoolId, userId),
-            adapters.getRecentAlerts(schoolId, userId, limit)
+            adapters.getRecentAlerts(
+                schoolId,
+                userId,
+                limit,
+                adapterOptions
+            )
         ]);
 
         const [countResult, alertsResult] = results;
 
         const unreadCount = getAvailableValue(countResult);
-        const alerts = getAvailableValue(alertsResult);
+        const alertsValue = getAvailableValue(alertsResult);
+
+        let notifications = normalizeAlertItems(getArray(alertsValue));
+
+        if (onlyUnread) {
+            notifications = notifications.filter(
+                (notification) => notification.isRead === false
+            );
+        }
+
+        const paginated = hasExplicitTotal(alertsValue)
+            ? {
+                items: notifications,
+                pagination: buildPaginationMeta(alertsValue.total, page, limit)
+            }
+            : paginateItems(notifications, page, limit);
 
         return {
             unreadCount:
                 typeof unreadCount === "number" ? unreadCount : null,
-            items: getArray(alerts),
+            items: paginated.items,
+            pagination: paginated.pagination,
             sourceStatus: combineSourceStatuses(
                 results.map(getOperationStatus)
             )
@@ -405,17 +553,17 @@ export const createDashboardService = (dependencies = {}) => {
     };
 
     /**
-     * Main dashboard aggregation function.
+     * Consolidated dashboard assembly using Promise.allSettled resilience.
      */
     const assembleDashboard = async ({
         schoolId,
         teacherId,
+        userId = teacherId,
         date,
         upcomingDays = 7,
         taskLimit = 10,
         notificationLimit = 5
     }) => {
-        // Step 1: Base context is mandatory.
         const context = await getTeacherBaseContext({
             schoolId,
             teacherId,
@@ -424,45 +572,54 @@ export const createDashboardService = (dependencies = {}) => {
 
         const resolvedDate = context.resolvedDate;
 
-        // Step 2: Run independent dashboard features in parallel.
-        const results = await Promise.allSettled([
+        const [
+            todayResult,
+            upcomingResult,
+            pendingResult,
+            alertsResult,
+            preferencesResult
+        ] = await Promise.allSettled([
             getTodaySchedule({
                 schoolId,
                 teacherId,
-                date: resolvedDate
+                date: resolvedDate,
+                schoolTimezone: context.schoolTimezone
             }),
             getUpcomingSchedule({
                 schoolId,
                 teacherId,
                 fromDate: resolvedDate,
-                days: upcomingDays
+                days: upcomingDays,
+                page: 1,
+                limit: 20,
+                schoolTimezone: context.schoolTimezone
             }),
             getPendingTasks({
                 schoolId,
                 teacherId,
+                page: 1,
                 limit: taskLimit
             }),
             getAlerts({
                 schoolId,
-                userId: teacherId,
+                userId: userId ?? teacherId,
+                unreadOnly: true,
+                page: 1,
                 limit: notificationLimit
-            })
+            }),
+            adapters.resolveDashboardPreferences(
+                schoolId,
+                userId ?? teacherId
+            )
         ]);
 
-        const [
-            todayResult,
-            upcomingResult,
-            pendingResult,
-            alertsResult
-        ] = results;
-
-        // Step 3: Convert failed feature fetchers into safe fallbacks.
         const today =
             todayResult.status === "fulfilled"
                 ? todayResult.value
                 : {
                     items: [],
                     metrics: null,
+                    completedClasses: null,
                     sourceStatus: "UNAVAILABLE"
                 };
 
@@ -471,6 +628,7 @@ export const createDashboardService = (dependencies = {}) => {
                 ? upcomingResult.value
                 : {
                     items: [],
+                    total: 0,
                     sourceStatus: "UNAVAILABLE"
                 };
 
@@ -494,7 +652,14 @@ export const createDashboardService = (dependencies = {}) => {
                     sourceStatus: "UNAVAILABLE"
                 };
 
-        // Step 4: Derive source health.
+        const preferencesValue =
+            preferencesResult.status === "fulfilled"
+                ? preferencesResult.value?.data
+                : null;
+        const { preferences } = validateDashboardPreferences(
+            preferencesValue ?? DEFAULT_DASHBOARD_PREFERENCES
+        );
+
         const timetableStatus = combineSourceStatuses([
             today.sourceStatus,
             upcoming.sourceStatus
@@ -507,18 +672,31 @@ export const createDashboardService = (dependencies = {}) => {
             notifications: alerts.sourceStatus
         };
 
-        // Step 5: Derive metrics without confusing unavailable with zero.
         const todayClasses = getMetricIfAvailable(
             today.sourceStatus,
             today.metrics,
             "todayClasses"
         );
 
-        const upcomingClasses = getMetricIfAvailable(
+        const upcomingClassesFromToday = getMetricIfAvailable(
             today.sourceStatus,
             today.metrics,
             "upcomingClasses"
         );
+        const upcomingClasses =
+            upcomingClassesFromToday !== null
+                ? upcomingClassesFromToday
+                : upcoming.sourceStatus !== "UNAVAILABLE"
+                    ? upcoming.total
+                    : null;
+
+        const completedClasses =
+            today.completedClasses ??
+            getMetricIfAvailable(
+                today.sourceStatus,
+                today.metrics,
+                "completedClasses"
+            );
 
         const draftLessons = getMetricIfAvailable(
             sources.teachingStudio,
@@ -537,18 +715,11 @@ export const createDashboardService = (dependencies = {}) => {
                 ? null
                 : alerts.unreadCount;
 
-        // Pending tasks is a combined metric. If either source is unavailable,
-        // we cannot claim that the total is complete.
         const pendingTasks =
             draftLessons !== null && pendingGrading !== null
                 ? draftLessons + pendingGrading
                 : null;
 
-        // completedClasses belongs to the Live Classroom domain.
-        // No Live Classroom adapter exists in the current implementation.
-        const completedClasses = null;
-
-        // Step 6: Return the dashboard data payload.
         return {
             teacher: context.teacher,
             schoolTimezone: context.schoolTimezone,
@@ -568,6 +739,8 @@ export const createDashboardService = (dependencies = {}) => {
             upcomingClasses: upcoming.items,
             tasks: pending.tasks,
             notifications: alerts.items,
+            quickActions: buildQuickActions(context.assignedSections.length > 0),
+            preferences,
 
             generatedAt: new Date().toISOString(),
 
@@ -575,33 +748,143 @@ export const createDashboardService = (dependencies = {}) => {
         };
     };
 
+    /**
+     * Lightweight KPI & source health summary endpoint support (Design Doc Sec 8.4).
+     * Executes only count/metric operations without fetching full feed arrays.
+     */
+    const getDashboardSummary = async ({
+        schoolId,
+        teacherId,
+        userId = teacherId,
+        date
+    }) => {
+        const [profile, academicYear] = await Promise.all([
+            repository.getTeacherProfileAndSchool(schoolId, teacherId),
+            repository.getActiveAcademicYear(schoolId)
+        ]);
+
+        if (!profile) {
+            throw new NotFoundError(
+                "Authenticated teacher context could not be resolved"
+            );
+        }
+
+        const schoolTimezone = resolveSafeTimezone(profile.schoolTimezone);
+        const resolvedDate = date ?? getSchoolDate(schoolTimezone);
+        const resolvedUserId = userId ?? teacherId;
+
+        const [
+            todayMetricsResult,
+            sessionMetricsResult,
+            lessonMetricsResult,
+            gradingMetricsResult,
+            unreadCountResult
+        ] = await Promise.allSettled([
+            adapters.getTodayMetrics(schoolId, teacherId, resolvedDate),
+            adapters.getTodaySessionMetrics(schoolId, teacherId, resolvedDate),
+            adapters.getLessonMetrics(schoolId, teacherId),
+            adapters.getGradingMetrics(schoolId, teacherId),
+            adapters.getUnreadCount(schoolId, resolvedUserId)
+        ]);
+
+        const timetableStatus = getOperationStatus(todayMetricsResult);
+        const studioStatus = getOperationStatus(lessonMetricsResult);
+        const assessmentStatus = getOperationStatus(gradingMetricsResult);
+        const notificationsStatus = getOperationStatus(unreadCountResult);
+
+        const todayMetrics = getAvailableValue(todayMetricsResult);
+        const sessionMetrics = getAvailableValue(sessionMetricsResult);
+        const lessonMetrics = getAvailableValue(lessonMetricsResult);
+        const gradingMetrics = getAvailableValue(gradingMetricsResult);
+        const unreadRaw = getAvailableValue(unreadCountResult);
+
+        const todayClasses = getMetricIfAvailable(
+            timetableStatus,
+            todayMetrics,
+            "todayClasses"
+        );
+        const upcomingClasses = getMetricIfAvailable(
+            timetableStatus,
+            todayMetrics,
+            "upcomingClasses"
+        );
+        const completedClasses = getMetricIfAvailable(
+            getOperationStatus(sessionMetricsResult),
+            sessionMetrics,
+            "completedClasses"
+        ) ?? getMetricIfAvailable(
+            timetableStatus,
+            todayMetrics,
+            "completedClasses"
+        );
+        const draftLessons = getMetricIfAvailable(
+            studioStatus,
+            lessonMetrics,
+            "draftLessons"
+        );
+        const pendingGrading = getMetricIfAvailable(
+            assessmentStatus,
+            gradingMetrics,
+            "pendingGrading"
+        );
+        const unreadNotifications =
+            notificationsStatus === "UNAVAILABLE" ||
+            typeof unreadRaw !== "number"
+                ? null
+                : unreadRaw;
+        const pendingTasks =
+            draftLessons !== null && pendingGrading !== null
+                ? draftLessons + pendingGrading
+                : null;
+
+        return {
+            teacher: formatTeacherProfile(profile),
+            schoolTimezone,
+            academicYear: academicYear
+                ? {
+                    id: String(academicYear.academicYearId),
+                    name: academicYear.academicYearName
+                }
+                : null,
+            date: resolvedDate,
+            summary: {
+                todayClasses,
+                completedClasses,
+                upcomingClasses,
+                pendingTasks,
+                unreadNotifications,
+                draftLessons,
+                pendingGrading
+            },
+            generatedAt: new Date().toISOString(),
+            sources: {
+                timetable: timetableStatus,
+                teachingStudio: studioStatus,
+                assessment: assessmentStatus,
+                notifications: notificationsStatus
+            }
+        };
+    };
+
     return {
+        getTeacherDateContext,
         getTeacherBaseContext,
         getTodaySchedule,
         getUpcomingSchedule,
         getPendingTasks,
         getAlerts,
-        assembleDashboard
+        assembleDashboard,
+        getDashboardSummary
     };
 };
 
-// Production service instance.
 const dashboardService = createDashboardService();
 
-export const getTeacherBaseContext =
-    dashboardService.getTeacherBaseContext;
-
-export const getTodaySchedule =
-    dashboardService.getTodaySchedule;
-
-export const getUpcomingSchedule =
-    dashboardService.getUpcomingSchedule;
-
-export const getPendingTasks =
-    dashboardService.getPendingTasks;
-
-export const getAlerts =
-    dashboardService.getAlerts;
-
-export const assembleDashboard =
-    dashboardService.assembleDashboard;
+export const getTeacherDateContext = dashboardService.getTeacherDateContext;
+export const getTeacherBaseContext = dashboardService.getTeacherBaseContext;
+export const getTodaySchedule = dashboardService.getTodaySchedule;
+export const getUpcomingSchedule = dashboardService.getUpcomingSchedule;
+export const getPendingTasks = dashboardService.getPendingTasks;
+export const getAlerts = dashboardService.getAlerts;
+export const assembleDashboard = dashboardService.assembleDashboard;
+export const getDashboardSummary = dashboardService.getDashboardSummary;

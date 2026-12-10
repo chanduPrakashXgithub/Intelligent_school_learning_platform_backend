@@ -1,24 +1,22 @@
-
 import { pool } from "./pool.js";
 
-// Execute SELECT queries.
-export const executeQuery = async (sql, params = []) => {
-
-    const [rows] = await pool.execute(sql, params);
-
+/**
+ * Executes parameterized SELECT queries using either the shared pool or an active transaction connection.
+ */
+export const executeQuery = async (sql, params = [], executor = pool) => {
+    const [rows] = await executor.execute(sql, params);
     return rows;
-
 };
 
-// Execute INSERT, UPDATE and DELETE queries.
-export const executeMutation = async (sql, params = []) => {
-
-    const [result] = await pool.execute(sql, params);
+/**
+ * Executes parameterized INSERT, UPDATE, or DELETE queries using either the pool or an active transaction connection.
+ */
+export const executeMutation = async (sql, params = [], executor = pool) => {
+    const [result] = await executor.execute(sql, params);
 
     return {
         affectedRows: result.affectedRows,
         insertId: result.insertId,
         changedRows: result.changedRows
     };
-
 };

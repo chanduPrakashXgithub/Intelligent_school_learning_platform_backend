@@ -1,35 +1,69 @@
 import { Router } from "express";
 
-import { validate } from
-    "../../middlewares/validate.middleware.js";
+import { validate } from "../../middlewares/validate.middleware.js";
+import { authenticate } from "../../middlewares/authenticate.middleware.js";
+import { tenantContext } from "../../middlewares/tenant-context.middleware.js";
+import { createRateLimiter } from "../../middlewares/rate-limit.middleware.js";
+import { env } from "../../config/env.js";
 
-import { authenticate } from
-    "../../middlewares/authenticate.middleware.js";
+import {
+    login,
+    getCurrentUser,
+    changePassword,
+    logoutAll,
+    listSessions
+} from "./auth.controller.js";
 
-import { tenantContext } from
-    "../../middlewares/tenant-context.middleware.js";
-
-import { login, getCurrentUser } from
-    "./auth.controller.js";
-
-import { loginSchema } from
-    "./auth.validator.js";
+import {
+    loginSchema,
+    changePasswordSchema,
+    emptyAuthSchema
+} from "./auth.validator.js";
 
 const router = Router();
 
-// Public endpoint: user logs in to receive a JWT.
+const loginRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: env.NODE_ENV === "production" ? 20 : 500,
+    keyPrefix: "auth-login"
+});
+
 router.post(
     "/login",
+    loginRateLimiter,
     validate(loginSchema),
     login
 );
 
-// Protected endpoint: verify JWT and resolve tenant context.
 router.get(
     "/me",
     authenticate,
     tenantContext,
     getCurrentUser
+);
+
+router.post(
+    "/change-password",
+    authenticate,
+    tenantContext,
+    validate(changePasswordSchema),
+    changePassword
+);
+
+router.post(
+    "/logout-all",
+    authenticate,
+    tenantContext,
+    validate(emptyAuthSchema),
+    logoutAll
+);
+
+router.get(
+    "/sessions",
+    authenticate,
+    tenantContext,
+    validate(emptyAuthSchema),
+    listSessions
 );
 
 export default router;

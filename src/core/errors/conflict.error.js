@@ -1,7 +1,7 @@
 import { AppError } from "./app-error.js";
 
 export class ConflictError extends AppError {
-    constructor(message = "Resource conflict", details = null) {
-        super(message, 409, "CONFLICT", details);
+    constructor(message = "Resource conflict", details = null, code = "CONFLICT") {
+        super(message, 409, code, details);
     }
 }

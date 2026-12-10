@@ -105,6 +105,13 @@ export const todayQuerySchema = createRequestSchema(
 );
 
 /*
+ * 2b. Summary-only dashboard endpoint.
+ *
+ * GET /api/v1/teacher/dashboard/summary
+ */
+export const summaryQuerySchema = todayQuerySchema;
+
+/*
  * 3. Upcoming classes endpoint.
  *
  * GET /api/v1/teacher/dashboard/upcoming

@@ -282,6 +282,21 @@ Authorization: Bearer <VALID_TEACHER_JWT>
 
 ---
 
+### 2.6 Lightweight Dashboard Summary Endpoint
+- **Method**: `GET`
+- **Route**: `/api/v1/teacher/dashboard/summary`
+- **Description**: Lightweight metric/count-only summary endpoint (`TD-07`, `TD-09`) returning institutional context, summary KPI counts, derived `quickActions`, `preferences`, and `sources` health without schedule, task, or alert arrays.
+- **Query Parameters**:
+  | Parameter | Type | Validation Rules | Default |
+  | :--- | :--- | :--- | :--- |
+  | `date` | string | ISO format `YYYY-MM-DD`, valid calendar date | Current school date |
+
+- **Overview Notes (`GET /api/v1/teacher/dashboard` & `GET /api/v1/teacher/dashboard/upcoming`)**:
+  - `GET /api/v1/teacher/dashboard` also includes `quickActions` (derived allowlisted paths) and `preferences` (`{ status: "DEFERRED", reason: "PREFERENCES_DEFERRED_TO_MODULE_10", data: DEFAULT_DASHBOARD_PREFERENCES }`).
+  - `GET /api/v1/teacher/dashboard/upcoming` includes `toDate` alongside `fromDate` and `days`.
+
+---
+
 ## 3. Standard Error Responses
 
 | HTTP Status | Error Code | Trigger Condition |
@@ -290,5 +305,6 @@ Authorization: Bearer <VALID_TEACHER_JWT>
 | `401 Unauthorized` | `AUTH_TOKEN_MISSING` | Missing `Authorization` header |
 | `401 Unauthorized` | `AUTH_TOKEN_EXPIRED` | Expired JWT token |
 | `403 Forbidden` | `ROLE_ACCESS_DENIED` | Non-teacher role attempting to access dashboard |
-| `403 Forbidden` | `CLIENT_TENANT_OVERRIDE` | Client attempting to pass `schoolId` in query/body |
-| `500 Server Error` | `INTERNAL_SERVER_ERROR` | Unexpected unhandled database or runtime failure |
+| `403 Forbidden` | `CLIENT_TENANT_OVERRIDE` | Client attempting to pass `schoolId` in query/body/headers |
+| `404 Not Found` | `NOT_FOUND` | Authenticated teacher profile or school record missing/inactive |
+| `500 Server Error` | `INTERNAL_SERVER_ERROR` | Unexpected unhandled database or runtime failure (never leaks SQL/stack/credentials) |

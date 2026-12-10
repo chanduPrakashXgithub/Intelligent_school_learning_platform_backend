@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import http from "node:http";
 
+import bcrypt from "bcrypt";
 import app from "../src/app.js";
 import { closeDatabasePool } from "../src/core/database/pool.js";
+import { executeMutation } from "../src/core/database/query.js";
 
 test("Teacher Dashboard API Integration Test Suite", async (t) => {
     let server;
@@ -189,6 +191,32 @@ test("Teacher Dashboard API Integration Test Suite", async (t) => {
         assert.ok(Array.isArray(json.data.notifications));
 
         assert.ok(json.data.sources);
+        assert.ok(Array.isArray(json.data.quickActions));
+        assert.equal(json.data.quickActions.length, 4);
+        assert.equal(json.data.quickActions.find((a) => a.key === "START_LIVE_CLASS")?.enabled, true);
+        assert.equal(json.data.preferences?.layoutMode, "STANDARD");
+    });
+
+    // Test 6b: GET /api/v1/teacher/dashboard/summary endpoint verification.
+    await t.test("authenticated teacher receives summary dashboard response", async () => {
+        const response = await fetch(
+            `${baseUrl}/api/v1/teacher/dashboard/summary`,
+            {
+                headers: {
+                    Authorization: `Bearer ${teacherToken}`
+                }
+            }
+        );
+
+        const json = await response.json();
+
+        assert.equal(response.status, 200);
+        assert.equal(json.success, true);
+        assert.ok(json.data.teacher);
+        assert.equal(json.data.schoolTimezone, "Asia/Kolkata");
+        assert.ok(json.data.summary);
+        assert.ok(json.data.sources);
+        assert.equal("tasks" in json.data, false);
     });
 
     // Test 7: Verify request ID response header if provided.
@@ -252,6 +280,7 @@ test("Teacher Dashboard API Integration Test Suite", async (t) => {
         assert.equal(json.success, true);
         assert.ok(json.meta?.requestId);
         assert.ok(json.data.fromDate);
+        assert.ok(json.data.toDate);
         assert.equal(json.data.days, 14);
         assert.ok(Array.isArray(json.data.classes));
         assert.equal(json.data.pagination.page, 1);
@@ -307,6 +336,7 @@ test("Teacher Dashboard API Integration Test Suite", async (t) => {
     // Test 12: Sub-endpoints enforce tenant isolation against client override.
     await t.test("sub-endpoints reject client schoolId query override with 403", async () => {
         const subEndpoints = [
+            "/api/v1/teacher/dashboard/summary?schoolId=999",
             "/api/v1/teacher/dashboard/today?schoolId=999",
             "/api/v1/teacher/dashboard/upcoming?schoolId=999",
             "/api/v1/teacher/dashboard/pending-work?schoolId=999",
@@ -326,6 +356,7 @@ test("Teacher Dashboard API Integration Test Suite", async (t) => {
     // Test 13: Sub-endpoints enforce teacher role authorization.
     await t.test("sub-endpoints reject non-teacher roles with 403", async () => {
         const subEndpoints = [
+            "/api/v1/teacher/dashboard/summary",
             "/api/v1/teacher/dashboard/today",
             "/api/v1/teacher/dashboard/upcoming",
             "/api/v1/teacher/dashboard/pending-work",
@@ -339,6 +370,95 @@ test("Teacher Dashboard API Integration Test Suite", async (t) => {
             const json = await response.json();
             assert.equal(response.status, 403);
             assert.equal(json.error?.code, "ROLE_ACCESS_DENIED");
+        }
+    });
+
+    // Test 14: Student role cannot access dashboard, and unassigned teacher receives safe empty dashboard.
+    await t.test("student receives 403 and unassigned teacher receives 200 with empty assignedSections", async () => {
+        const suffix = `${process.pid}.${Date.now()}`;
+        const studentEmail = `temp.student.${suffix}@pilotschool.example`;
+        const unassignedEmail = `temp.unassigned.${suffix}@pilotschool.example`;
+        const hash = await bcrypt.hash("TempPass@12345", 10);
+
+        const createdIds = [];
+
+        try {
+            const sRes = await executeMutation(
+                `INSERT INTO users (school_id, name, email, password_hash, role, is_active)
+                 VALUES (1, 'Temp Student', ?, ?, 'STUDENT', 1)`,
+                [studentEmail, hash]
+            );
+            createdIds.push(sRes.insertId);
+
+            const tRes = await executeMutation(
+                `INSERT INTO users (school_id, name, email, password_hash, role, is_active)
+                 VALUES (1, 'Unassigned Teacher', ?, ?, 'TEACHER', 1)`,
+                [unassignedEmail, hash]
+            );
+            createdIds.push(tRes.insertId);
+
+            const studentLogin = await fetch(`${baseUrl}/api/v1/auth/login`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    schoolCode: "PILOT-001",
+                    email: studentEmail,
+                    password: "TempPass@12345"
+                })
+            });
+            const studentToken = (await studentLogin.json()).data.accessToken;
+
+            const studentDash = await fetch(`${baseUrl}/api/v1/teacher/dashboard`, {
+                headers: { Authorization: `Bearer ${studentToken}` }
+            });
+            assert.equal(studentDash.status, 403);
+            assert.equal((await studentDash.json()).error?.code, "ROLE_ACCESS_DENIED");
+
+            const unassignedLogin = await fetch(`${baseUrl}/api/v1/auth/login`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    schoolCode: "PILOT-001",
+                    email: unassignedEmail,
+                    password: "TempPass@12345"
+                })
+            });
+            const unassignedToken = (await unassignedLogin.json()).data.accessToken;
+
+            const emptyToday = await fetch(`${baseUrl}/api/v1/teacher/dashboard/today`, {
+                headers: { Authorization: `Bearer ${unassignedToken}` }
+            });
+            assert.equal(emptyToday.status, 200);
+            const emptyTodayJson = await emptyToday.json();
+            assert.deepEqual(emptyTodayJson.data.assignedSections, []);
+
+            const emptyDash = await fetch(`${baseUrl}/api/v1/teacher/dashboard`, {
+                headers: { Authorization: `Bearer ${unassignedToken}` }
+            });
+            assert.equal(emptyDash.status, 200);
+            const emptyDashJson = await emptyDash.json();
+            assert.equal(emptyDashJson.data.quickActions.find((a) => a.key === "START_LIVE_CLASS")?.enabled, false);
+        } finally {
+            for (const id of createdIds) {
+                await executeMutation("DELETE FROM users WHERE id = ?", [id]);
+            }
+        }
+    });
+
+    // Test 15: Client teacherId query override & out-of-bounds pagination rejected cleanly.
+    await t.test("client identity overrides and out-of-bounds pagination return 400 VALIDATION_ERROR", async () => {
+        for (const badPath of [
+            "/api/v1/teacher/dashboard?teacherId=1",
+            "/api/v1/teacher/dashboard/upcoming?limit=51",
+            "/api/v1/teacher/dashboard/alerts?page=0",
+            "/api/v1/teacher/dashboard/pending-work?category=UNKNOWN"
+        ]) {
+            const res = await fetch(`${baseUrl}${badPath}`, {
+                headers: { Authorization: `Bearer ${teacherToken}` }
+            });
+            const json = await res.json();
+            assert.equal(res.status, 400);
+            assert.equal(json.error?.code, "VALIDATION_ERROR");
         }
     });
 

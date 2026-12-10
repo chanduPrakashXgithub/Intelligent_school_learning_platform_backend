@@ -17,7 +17,8 @@ export const getTeacherProfileAndSchool = async (schoolId, teacherId) => {
       u.email AS teacherEmail,
       u.school_id AS schoolId,
       s.name AS schoolName,
-      s.code AS schoolCode
+      s.code AS schoolCode,
+      s.timezone AS schoolTimezone
     FROM users AS u
     INNER JOIN schools AS s
       ON s.id = u.school_id
@@ -54,6 +55,9 @@ export const getActiveAcademicYear = async (schoolId) => {
     WHERE
       school_id = ?
       AND is_current = 1
+    ORDER BY
+      end_date DESC,
+      id DESC
     LIMIT 1
   `;
 

@@ -18,6 +18,8 @@ export const pool = mysql.createPool({
     keepAliveInitialDelay: 0,
     supportBigNumbers: true,
     bigNumberStrings: true,
+    dateStrings: ["DATE"],
+    timezone: "Z",
 
     connectTimeout: 10000
 });

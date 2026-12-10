@@ -2,7 +2,7 @@
 
 > **Document Status**: Authoritative Post-Implementation Overview  
 > **Platform Version**: v1.0.0-alpha  
-> **Verification Status**: Complete & Verified (57/57 Automated Tests Passing)  
+> **Verification Status**: Core Complete & Verified (`81/81` Automated Tests Passing); Upstream Modules (`03`/`04`/`05`/`06`/`08`) Pending (`UNAVAILABLE` Adapters); `TD-08` Schema Deferred to Module `10`  
 > **Module Type**: Read-Oriented Aggregation Layer (Modular Monolith)
 
 ---
@@ -12,9 +12,9 @@
 Module 1 (**Teacher Dashboard**) provides the operational cockpit for educators in the School Learning Platform. It serves as a unified daily workspace aggregating an authenticated teacher's teaching schedule, active classes, pending preparation work, grading queues, and school alerts.
 
 ### Core Architectural Mandates Upheld:
-1. **Zero New Core Database Tables**: The dashboard owns no private operational business entities. It functions strictly as a read-oriented projection over authoritative platform domain modules (`users`, `schools`, `academic_years`, `sections`, `classes`, `teacher_assignments`, and future upstream domains).
-2. **Server-Authoritative Identity & Tenancy**: Teacher identity (`teacherId`) and institutional boundary (`schoolId`) are derived exclusively from verified JWT tokens and active MySQL account verification in Module 0. Client-supplied tenant overrides are rejected with HTTP 403 `CLIENT_TENANT_OVERRIDE`.
-3. **Resilient Aggregation (`Promise.allSettled`)**: The aggregator isolates failures across upstream domains. When non-critical modules (such as notifications or teaching studio) are unavailable, the dashboard returns surviving context with source status annotations (`"UNAVAILABLE"` / `"PARTIAL"` / `"SUCCESS"`), never returning misleading zeros or failing the entire dashboard.
+1. **Zero Dashboard-Owned Domain Tables**: The dashboard owns no private operational business entities. It reads live Module `00` foundation entities (`users`, `schools` including `schools.timezone` from `002_schools_timezone.sql`, `academic_years`, `sections`, `classes`, `teacher_assignments`) and delegates upstream domains through decoupled port adapters.
+2. **Server-Authoritative Identity & Tenancy**: Teacher identity (`teacherId` / `userId`) and institutional boundary (`schoolId`) are derived exclusively from verified JWT tokens and active MySQL account verification in Module 0. Client-supplied tenant overrides are rejected with HTTP 403 `CLIENT_TENANT_OVERRIDE`.
+3. **Resilient Aggregation (`Promise.allSettled`)**: The aggregator isolates failures across upstream domains. When non-critical modules (such as notifications or teaching studio) are unavailable, the dashboard returns surviving context with source status annotations (`"UNAVAILABLE"` / `"DEGRADED"` / `"PARTIAL"` / `"OK"`), never returning misleading zeros or failing the entire dashboard.
 4. **Authoritative Information Retrieval**: The dashboard never duplicates data owned by other domains.
 
 ---
@@ -23,16 +23,16 @@ Module 1 (**Teacher Dashboard**) provides the operational cockpit for educators 
 
 | Feature ID | Feature Name | Status | Authoritative Source | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| **TD-01** | Dashboard Overview | **COMPLETED** | Service Aggregation | Consolidated numerical metrics (`todayClasses`, `completedClasses`, `upcomingClasses`, `pendingTasks`, `unreadNotifications`, `draftLessons`, `pendingGrading`). Returns `null` when an upstream provider is unavailable. |
-| **TD-02** | Today's Teaching Schedule | **COMPLETED** | Timetable Adapter & Local DB | Today's timetable occurrences resolved in the school's timezone (`Asia/Kolkata`), active academic year, and assigned sections. |
-| **TD-03** | Upcoming Lessons & Classes | **COMPLETED** | Timetable Adapter & Studio Adapter | Horizon lookup (1 to 30 days, default: 7 days) of future scheduled classes and lesson preparation status with bounded pagination. |
-| **TD-04** | Pending Work Feed | **COMPLETED** | Assessment & Studio Adapters | Unified feed of actionable teacher tasks (`ASSESSMENT_GRADING` and `LESSON_PREPARATION`) with allowlisted internal action paths. |
-| **TD-05** | Alerts & Notifications | **COMPLETED** | Notification Adapter | Unread notification count and alert feed filtered by read status and paginated. |
-| **TD-06** | Quick Actions | **COMPLETED** | Frontend Routing Standard | Client-side navigation shortcuts (`/teacher/studio/create`, `/teacher/classroom/start`, `/teacher/assessments/grading`, `/teacher/timetable`). Requires 0 backend endpoints. |
-| **TD-07** | Consolidated Dashboard | **COMPLETED** | Master Controller & Aggregator | Single-call HTTP endpoint `GET /api/v1/teacher/dashboard` orchestrating all widgets in parallel via `Promise.allSettled`. |
-| **TD-08** | Dashboard Preferences | **DEFERRED** | N/A | Deferred to Phase 10 to prevent premature schema bloat. Uniform layout applied across pilot teachers. |
-| **TD-09** | Performance Optimization | **COMPLETED** | Repository & Architecture | Set-based SQL queries, strict `LIMIT` bounds, composite tenant indexes, and sub-10ms query execution without external cache dependencies. |
-| **TD-10** | Acceptance Testing | **COMPLETED** | Automated Test Suite | Comprehensive unit, adapter, validator, service, security, and HTTP integration test coverage (57 tests passing). |
+| **TD-01** | Dashboard Overview | **CORE PASS / UPSTREAM BLOCKED** | Service Aggregation & Base Repo | Consolidated live `teacher`, `schoolTimezone` (`schools.timezone`), `academicYear`, `assignedSections`, `quickActions`, `preferences`, and metrics (`null` when upstream `UNAVAILABLE`). |
+| **TD-02** | Today's Teaching Schedule | **BLOCKED (UPSTREAM)** | Timetable & Classroom Adapters + Local DB | School-TZ (`schools.timezone`) resolution, cancelled/inactive filtering & sorting, `classroom.adapter.js` (`completedClasses`), active sections; awaits Mod `03`/`05`. |
+| **TD-03** | Upcoming Lessons & Classes | **BLOCKED (UPSTREAM)** | Timetable & Studio Adapters + `getTeacherDateContext` | Horizon lookup (`1`–`30` days, `[fromDate, toDate]`), cancelled filtering & pagination; awaits Mod `03`/`04`. |
+| **TD-04** | Pending Work Feed | **BLOCKED (UPSTREAM)** | Assessment & Studio Adapters + Helpers | Normalized/deduplicated task feed (`ASSESSMENT_GRADING`, `LESSON_PREPARATION`), pre-slice filtering, PII & internal `actionPath` sanitization; awaits Mod `04`/`06`. |
+| **TD-05** | Alerts & Notifications | **BLOCKED (UPSTREAM)** | Notification Adapter | Exact `unreadOnly === "true"` filter, explicit `userId`, read-only `GET`, pagination without `limit: 20` cap; awaits Mod `08` / Notification Core. |
+| **TD-06** | Quick Actions | **COMPLETED** | `dashboard.helpers.js#buildQuickActions` | Derived allowlisted shortcuts (`/teacher/studio/new`, etc.) gated on `hasAssignedSections` & `isSafeInternalActionPath`, surfaced in overview/summary payloads. |
+| **TD-07** | Consolidated & Summary Dashboard | **CORE PASS / UPSTREAM BLOCKED** | Master Controller & Aggregator | Single-call `GET /api/v1/teacher/dashboard` (`Promise.allSettled`) plus lightweight count-only `GET /api/v1/teacher/dashboard/summary`. |
+| **TD-08** | Dashboard Preferences | **DEFERRED** | `preferences.adapter.js` | Zod structure validator (`dashboardPreferencesSchema`) & `DEFAULT_DASHBOARD_PREFERENCES` (`status: "DEFERRED"`) live; DB persistence deferred to Module `10`. |
+| **TD-09** | Performance Optimization | **CORE PASS** | Repository & `pool.js` | Single-JOIN teacher context, `getTeacherDateContext`, count-only `/summary`, deterministic `ORDER BY end_date DESC, id DESC`, `dateStrings: ["DATE"]`. |
+| **TD-10** | Acceptance Testing | **COMPLETED (SCOPE)** | Automated Test Suite | Comprehensive unit, validator, adapter, live MySQL repo, DI HTTP (`BUG-TD-01`–`08` regressions), DB outage `500` & security test coverage (`81/81` passing). |
 
 ---
 
