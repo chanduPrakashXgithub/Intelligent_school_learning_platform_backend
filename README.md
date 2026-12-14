@@ -12,11 +12,15 @@ server-authoritative school tenancy.
 5. Run `npm run seed` for the pilot school data.
 6. Start the API with `npm start` or `npm run dev`.
 
-The seed creates `PILOT-001`, an administrator
-(`admin@pilotschool.example` / `Admin@12345`), a teacher
-(`teacher@pilotschool.example` / `Teacher@12345`), and a student
-(`student@pilotschool.example` / `Student@12345`). Change these credentials
-before using a shared environment.
+The seed (`001_pilot_school_seed.sql` + `002_dev_rich_seed.js`) creates `PILOT-001` with:
+- Admin: `admin@pilotschool.example` / `Admin@12345`
+- Primary Teacher (`Class 1 Section A`): `teacher@pilotschool.example` / `Teacher@12345`
+- Secondary Teacher (`SOC`/`EVS` on `Class 1 A` & `Class 2 A`): `anita.sharma@pilotschool.example` / `Teacher@12345`
+- Primary Student (`Class 1 Section A`, Roll 1): `student@pilotschool.example` / `Student@12345`
+- Additional Section Peers (`Class 1 A` + `Class 2 A`): `aarav.verma@pilotschool.example`, `diya.patel@pilotschool.example`, `kabir.nair@pilotschool.example`, `meera.iyer@pilotschool.example`, and `rohan.kapoor@pilotschool.example` (password `Student@12345`)
+- Rich Development Dataset: 8 subjects (`MATH`, `SCI`, `ENG`, `SOC`, `CS`, `PHY`, `ART`, `EVS`), curriculum units/chapters/topics/objectives, Mon–Sat timetable + exception + calendar events, 10 Studio lessons (8 published + 2 drafts) + 4 schedules, 4 resources + collection, 5 assessments (completed/released, pending manual grading, in-progress resume, awaiting release, upcoming scheduled), 4 live classroom sessions (`COMPLETED`, `LIVE`, `WAITING`, `CREATED`), announcements, direct/class messages, and notifications.
+
+Change all pilot credentials before using a shared environment.
 
 ## API
 
