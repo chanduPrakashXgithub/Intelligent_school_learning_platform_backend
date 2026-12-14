@@ -100,6 +100,14 @@ VALUES
     '$2b$12$JVACGtFEeIfMNF7MtWfD5u5XTsYEz4KnziJsIX03mYeEdMlUtMqU2',
     'TEACHER',
     TRUE
+),
+(
+    @school_id,
+    'Pilot Student',
+    'student@pilotschool.example',
+    '$2b$12$pvOfOegWhFIyPqKhp.D4t.kK1tHZUIlfofq27Hldz8EAvE17XF2fG',
+    'STUDENT',
+    TRUE
 )
 ON DUPLICATE KEY UPDATE
     name = VALUES(name),
@@ -155,3 +163,37 @@ INSERT INTO teacher_assignments (
 VALUES (@school_id, @teacher_id, @section_id, TRUE)
 ON DUPLICATE KEY UPDATE
     is_active = TRUE;
+
+-- 7. Create deterministic pilot student profile & active section enrollment.
+SET @student_id = (
+    SELECT id
+    FROM users
+    WHERE school_id = @school_id
+      AND email = 'student@pilotschool.example'
+    LIMIT 1
+);
+
+INSERT INTO student_profiles (
+    school_id,
+    user_id,
+    admission_number,
+    preferred_name
+)
+VALUES (@school_id, @student_id, 'ADM-2026-001', 'Pilot Student')
+ON DUPLICATE KEY UPDATE
+    admission_number = VALUES(admission_number),
+    preferred_name = COALESCE(preferred_name, VALUES(preferred_name));
+
+INSERT INTO student_enrollments (
+    school_id,
+    student_id,
+    section_id,
+    academic_year_id,
+    roll_number,
+    status
+)
+VALUES (@school_id, @student_id, @section_id, @academic_year_id, '1', 'ACTIVE')
+ON DUPLICATE KEY UPDATE
+    section_id = VALUES(section_id),
+    roll_number = VALUES(roll_number),
+    status = 'ACTIVE';

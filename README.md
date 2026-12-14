@@ -13,8 +13,9 @@ server-authoritative school tenancy.
 6. Start the API with `npm start` or `npm run dev`.
 
 The seed creates `PILOT-001`, an administrator
-(`admin@pilotschool.example` / `Admin@12345`) and a teacher
-(`teacher@pilotschool.example` / `Teacher@12345`). Change these credentials
+(`admin@pilotschool.example` / `Admin@12345`), a teacher
+(`teacher@pilotschool.example` / `Teacher@12345`), and a student
+(`student@pilotschool.example` / `Student@12345`). Change these credentials
 before using a shared environment.
 
 ## API
