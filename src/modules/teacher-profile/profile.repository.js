@@ -70,7 +70,7 @@ export const createTeacherProfileRepository = (query = executeQuery, mutate = ex
             await mutate(
                 `INSERT INTO teacher_profiles (
                     school_id, user_id, professional_biography, qualifications, profile_media_asset_id, version
-                 ) VALUES (?, ?, ?, ?, ?, 1)`,
+                 ) VALUES (?, ?, ?, ?, ?, 2)`,
                 [
                     String(schoolId),
                     String(userId),
@@ -141,12 +141,23 @@ export const createTeacherProfileRepository = (query = executeQuery, mutate = ex
                 sub.name AS subjectName,
                 sub.code AS subjectCode
              FROM teacher_subject_assignments tsa
+             INNER JOIN teacher_assignments ta
+                ON ta.school_id = tsa.school_id
+               AND ta.teacher_id = tsa.teacher_id
+               AND ta.section_id = tsa.section_id
+               AND ta.is_active = 1
+               AND (ta.start_date IS NULL OR ta.start_date <= ?)
+               AND (ta.end_date IS NULL OR ta.end_date >= ?)
+             INNER JOIN sections sec ON sec.id = tsa.section_id AND sec.school_id = tsa.school_id
+             INNER JOIN academic_years ay ON ay.id = sec.academic_year_id AND ay.school_id = sec.school_id AND ay.is_current = 1
              INNER JOIN subjects sub ON sub.id = tsa.subject_id AND sub.school_id = tsa.school_id
              WHERE tsa.school_id = ?
                AND tsa.teacher_id = ?
                AND tsa.is_active = 1
+               AND (tsa.start_date IS NULL OR tsa.start_date <= ?)
+               AND (tsa.end_date IS NULL OR tsa.end_date >= ?)
              ORDER BY sub.name ASC`,
-            [String(schoolId), String(teacherId)]
+            [asOfDate, asOfDate, String(schoolId), String(teacherId), asOfDate, asOfDate]
         );
 
         const subjectMap = new Map();

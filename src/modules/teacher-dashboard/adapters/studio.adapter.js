@@ -30,7 +30,8 @@ export async function getRecentDrafts(schoolId, teacherId, limit = 100, _options
             dueAt: row.dueAt ?? null,
             updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
             priority: row.priority ?? "MEDIUM",
-            status: row.status === "OPEN" || row.status === "IN_PROGRESS" || row.status === "OVERDUE" ? row.status : "OPEN"
+            status: row.status === "OPEN" || row.status === "IN_PROGRESS" || row.status === "OVERDUE" ? row.status : "OPEN",
+            actionPath: row.actionPath ?? null
         }));
         return { status: "SUCCESS", data: mapped, operation: "getRecentDrafts" };
     } catch {

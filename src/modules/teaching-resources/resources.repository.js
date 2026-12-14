@@ -58,8 +58,7 @@ export const createResourcesRepository = (query = executeQuery, mutate = execute
             "ci.is_archived = 0",
             `(
                 ci.owner_teacher_id = ?
-                OR (ci.ownership_type IN ('PLATFORM', 'SUBJECT', 'SCHOOL') AND ci.approval_status = 'APPROVED' AND ci.visibility != 'PRIVATE')
-                OR (ci.ownership_type = 'TEACHER_SHARED' AND ci.visibility IN ('SCHOOL', 'SUBJECT', 'ASSIGNED_SCOPE', 'PLATFORM'))
+                OR (ci.ownership_type IN ('PLATFORM', 'SUBJECT', 'SCHOOL', 'TEACHER_SHARED') AND ci.approval_status = 'APPROVED' AND ci.visibility != 'PRIVATE')
             )`
         ];
         const params = [String(schoolId), String(teacherId)];

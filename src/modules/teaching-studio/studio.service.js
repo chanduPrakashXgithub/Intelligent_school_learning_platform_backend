@@ -5,7 +5,7 @@ import { studioRepository } from "./studio.repository.js";
 import { mediaService } from "../media/media.service.js";
 import { teacherTimetableService } from "../teacher-timetable/timetable.service.js";
 import { activityConfigSchema, animationConfigSchema, safeExternalUrlSchema } from "./studio.validator.js";
-import { buildPaginationMeta, getSchoolDate, toMysqlDatetime3 } from "../../core/utils/date-timezone.js";
+import { buildPaginationMeta, getSchoolDate, localDateTimeToUtcIso, resolveSafeTimezone, toMysqlDatetime3 } from "../../core/utils/date-timezone.js";
 import { executeIdempotent } from "../../core/utils/idempotency.js";
 import { ConflictError } from "../../core/errors/conflict.error.js";
 import { ForbiddenError } from "../../core/errors/forbidden.error.js";
@@ -98,8 +98,8 @@ export const createStudioService = ({
                     expiresAt: new Date(lock.expiresAt).toISOString()
                 });
             }
-            if (lockToken && sha256(lockToken) !== lock.lockTokenHash) {
-                throw new LockedError("Provided edit lock token is invalid or stale", "EDIT_LOCK_LOST");
+            if (!lockToken || sha256(lockToken) !== lock.lockTokenHash) {
+                throw new LockedError("Active edit lock token is required or stale", "EDIT_LOCK_LOST");
             }
         } else if (lockToken) {
             throw new LockedError("Edit lock has expired or does not exist", "EDIT_LOCK_LOST");
@@ -141,18 +141,21 @@ export const createStudioService = ({
             return topic;
         },
 
-        async searchContentLibrary({ schoolId, query }) {
-            const { total, items } = await repository.searchContentLibrary({ schoolId, ...query });
+        async searchContentLibrary({ schoolId, teacherId = null, query }) {
+            const { total, items } = await repository.searchContentLibrary({ schoolId, teacherId, ...query });
             return {
                 items: items.map((i) => ({ ...i, contentItemId: String(i.contentItemId), subjectId: String(i.subjectId), topicId: i.topicId ? String(i.topicId) : null, currentPublishedVersionId: String(i.currentPublishedVersionId) })),
                 pagination: buildPaginationMeta(query.page, query.limit, total)
             };
         },
 
-        async getContentLibraryVersion({ schoolId, contentItemId, versionId }) {
+        async getContentLibraryVersion({ schoolId, teacherId = null, contentItemId, versionId }) {
             const ver = await repository.getContentLibraryVersion(schoolId, contentItemId, versionId);
             if (!ver || ver.approvalStatus !== "APPROVED" || ver.versionStatus !== "PUBLISHED") {
                 throw new NotFoundError("Published content item version not found");
+            }
+            if (ver.visibility === "PRIVATE" && String(ver.ownerTeacherId) !== String(teacherId || "")) {
+                throw new ForbiddenError("You do not have access to this private content item", "RESOURCE_ACCESS_DENIED");
             }
             return {
                 ...ver,
@@ -235,6 +238,16 @@ export const createStudioService = ({
 
                         for (let i = 0; i < (payload.objectives || []).length; i += 1) {
                             const obj = payload.objectives[i];
+                            if (obj.curriculumObjectiveId) {
+                                const objCheck = await executeQuery(
+                                    `SELECT id FROM learning_objectives WHERE school_id = ? AND id = ? LIMIT 1`,
+                                    [String(schoolId), String(obj.curriculumObjectiveId)],
+                                    connection
+                                );
+                                if (objCheck.length === 0) {
+                                    throw new NotFoundError(`Curriculum objective ${obj.curriculumObjectiveId} not found in school`);
+                                }
+                            }
                             await executeMutation(
                                 `INSERT INTO lesson_objectives (school_id, lesson_version_id, curriculum_objective_id, objective_text_snapshot, source_type, sort_order)
                                  VALUES (?, ?, ?, ?, ?, ?)`,
@@ -246,6 +259,14 @@ export const createStudioService = ({
                         const allTopics = new Set((payload.topicIds || []).map(String));
                         if (payload.primaryTopicId) allTopics.add(String(payload.primaryTopicId));
                         for (const tid of allTopics) {
+                            const topCheck = await executeQuery(
+                                `SELECT id FROM curriculum_topics WHERE school_id = ? AND id = ? LIMIT 1`,
+                                [String(schoolId), tid],
+                                connection
+                            );
+                            if (topCheck.length === 0) {
+                                throw new NotFoundError(`Curriculum topic ${tid} not found in school`);
+                            }
                             await executeMutation(
                                 `INSERT INTO lesson_version_topics (school_id, lesson_version_id, topic_id, is_primary)
                                  VALUES (?, ?, ?, ?)`,
@@ -351,6 +372,15 @@ export const createStudioService = ({
                     connection
                 );
 
+                if (payload.primaryTopicId) {
+                    const pCheck = await executeQuery(
+                        `SELECT id FROM curriculum_topics WHERE school_id = ? AND id = ? LIMIT 1`,
+                        [String(schoolId), String(payload.primaryTopicId)],
+                        connection
+                    );
+                    if (pCheck.length === 0) throw new NotFoundError("Primary topic not found in school");
+                }
+
                 await executeMutation(
                     `UPDATE lessons
                      SET title = COALESCE(?, title),
@@ -377,6 +407,16 @@ export const createStudioService = ({
                     );
                     for (let i = 0; i < payload.objectives.length; i += 1) {
                         const obj = payload.objectives[i];
+                        if (obj.curriculumObjectiveId) {
+                            const objCheck = await executeQuery(
+                                `SELECT id FROM learning_objectives WHERE school_id = ? AND id = ? LIMIT 1`,
+                                [String(schoolId), String(obj.curriculumObjectiveId)],
+                                connection
+                            );
+                            if (objCheck.length === 0) {
+                                throw new NotFoundError(`Curriculum objective ${obj.curriculumObjectiveId} not found in school`);
+                            }
+                        }
                         await executeMutation(
                             `INSERT INTO lesson_objectives (school_id, lesson_version_id, curriculum_objective_id, objective_text_snapshot, source_type, sort_order)
                              VALUES (?, ?, ?, ?, ?, ?)`,
@@ -393,6 +433,14 @@ export const createStudioService = ({
                         connection
                     );
                     for (const tid of new Set(payload.topicIds.map(String))) {
+                        const topCheck = await executeQuery(
+                            `SELECT id FROM curriculum_topics WHERE school_id = ? AND id = ? LIMIT 1`,
+                            [String(schoolId), tid],
+                            connection
+                        );
+                        if (topCheck.length === 0) {
+                            throw new NotFoundError(`Curriculum topic ${tid} not found in school`);
+                        }
                         await executeMutation(
                             `INSERT INTO lesson_version_topics (school_id, lesson_version_id, topic_id, is_primary)
                              VALUES (?, ?, ?, ?)`,
@@ -423,57 +471,125 @@ export const createStudioService = ({
                     connection
                 });
 
-                // Preserve existing resource refs & presentations if replacing stages cleanly: delete old stage tree and re-insert
-                await executeMutation(
-                    `DELETE FROM lesson_stages WHERE school_id = ? AND lesson_version_id = ?`,
+                // Diff-sync stages & blocks in place so retained blocks preserve existing presentations & resource refs.
+                const existingStageRows = await executeQuery(
+                    `SELECT id FROM lesson_stages WHERE school_id = ? AND lesson_version_id = ?`,
                     [String(schoolId), String(draft.id)],
                     connection
                 );
+                const existingStageSet = new Set(existingStageRows.map((r) => String(r.id)));
+                const existingBlockRows = await executeQuery(
+                    `SELECT lb.id FROM lesson_blocks lb
+                     INNER JOIN lesson_stages ls ON ls.id = lb.lesson_stage_id AND ls.school_id = lb.school_id
+                     WHERE lb.school_id = ? AND ls.lesson_version_id = ?`,
+                    [String(schoolId), String(draft.id)],
+                    connection
+                );
+                const existingBlockSet = new Set(existingBlockRows.map((r) => String(r.id)));
+
+                const retainedStageIds = [];
+                const retainedBlockIds = [];
 
                 for (let sIdx = 0; sIdx < payload.stages.length; sIdx += 1) {
                     const st = payload.stages[sIdx];
-                    const stRes = await executeMutation(
-                        `INSERT INTO lesson_stages (public_id, school_id, lesson_version_id, stage_type, title, description, sort_order, estimated_duration_minutes, stage_config)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                        [crypto.randomUUID(), String(schoolId), String(draft.id), st.stageType, st.title, st.description ?? null, sIdx + 1, st.estimatedDurationMinutes ?? 10, st.stageConfig ? JSON.stringify(st.stageConfig) : null],
-                        connection
-                    );
-                    const newStageId = String(stRes.insertId);
+                    let currentStageId;
+                    if (st.id && existingStageSet.has(String(st.id))) {
+                        currentStageId = String(st.id);
+                        await executeMutation(
+                            `UPDATE lesson_stages
+                             SET stage_type = ?, title = ?, description = ?, sort_order = ?, estimated_duration_minutes = ?, stage_config = ?
+                             WHERE school_id = ? AND id = ?`,
+                            [st.stageType, st.title, st.description ?? null, sIdx + 1, st.estimatedDurationMinutes ?? 10, st.stageConfig ? JSON.stringify(st.stageConfig) : null, String(schoolId), currentStageId],
+                            connection
+                        );
+                    } else {
+                        const stRes = await executeMutation(
+                            `INSERT INTO lesson_stages (public_id, school_id, lesson_version_id, stage_type, title, description, sort_order, estimated_duration_minutes, stage_config)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                            [crypto.randomUUID(), String(schoolId), String(draft.id), st.stageType, st.title, st.description ?? null, sIdx + 1, st.estimatedDurationMinutes ?? 10, st.stageConfig ? JSON.stringify(st.stageConfig) : null],
+                            connection
+                        );
+                        currentStageId = String(stRes.insertId);
+                    }
+                    retainedStageIds.push(currentStageId);
 
                     for (let bIdx = 0; bIdx < (st.blocks || []).length; bIdx += 1) {
                         const blk = st.blocks[bIdx];
-                        const bRes = await executeMutation(
-                            `INSERT INTO lesson_blocks (public_id, school_id, lesson_stage_id, block_type, title, visibility, sort_order, duration_minutes, content_data, display_config)
-                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                            [crypto.randomUUID(), String(schoolId), newStageId, blk.blockType, blk.title, blk.visibility || "ALL", bIdx + 1, blk.durationMinutes ?? 5, JSON.stringify(blk.contentData ?? {}), blk.displayConfig ? JSON.stringify(blk.displayConfig) : null],
-                            connection
-                        );
-                        const newBlockId = String(bRes.insertId);
-                        for (const mId of collectMediaIdsFromBlock(blk)) {
-                            const mAsset = await media.findByIdInSchool(schoolId, mId);
-                            if (!mAsset) {
-                                throw new NotFoundError(`Referenced media asset ${mId} not found in school`);
+                        let currentBlockId;
+                        const isExistingBlock = Boolean(blk.id && existingBlockSet.has(String(blk.id)));
+                        if (isExistingBlock) {
+                            currentBlockId = String(blk.id);
+                            await executeMutation(
+                                `UPDATE lesson_blocks
+                                 SET lesson_stage_id = ?, block_type = ?, title = ?, visibility = ?, sort_order = ?, duration_minutes = ?, content_data = ?, display_config = ?
+                                 WHERE school_id = ? AND id = ?`,
+                                [currentStageId, blk.blockType, blk.title, blk.visibility || "ALL", bIdx + 1, blk.durationMinutes ?? 5, JSON.stringify(blk.contentData ?? {}), blk.displayConfig ? JSON.stringify(blk.displayConfig) : null, String(schoolId), currentBlockId],
+                                connection
+                            );
+                            if (blk.mediaAssetIds !== undefined) {
+                                await executeMutation(
+                                    `DELETE FROM lesson_block_media_refs WHERE school_id = ? AND lesson_block_id = ?`,
+                                    [String(schoolId), currentBlockId],
+                                    connection
+                                );
                             }
-                            await executeMutation(
-                                `INSERT INTO lesson_block_media_refs (school_id, lesson_block_id, media_asset_id) VALUES (?, ?, ?)`,
-                                [String(schoolId), newBlockId, mId],
+                        } else {
+                            const bRes = await executeMutation(
+                                `INSERT INTO lesson_blocks (public_id, school_id, lesson_stage_id, block_type, title, visibility, sort_order, duration_minutes, content_data, display_config)
+                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                [crypto.randomUUID(), String(schoolId), currentStageId, blk.blockType, blk.title, blk.visibility || "ALL", bIdx + 1, blk.durationMinutes ?? 5, JSON.stringify(blk.contentData ?? {}), blk.displayConfig ? JSON.stringify(blk.displayConfig) : null],
                                 connection
                             );
+                            currentBlockId = String(bRes.insertId);
                         }
+                        retainedBlockIds.push(currentBlockId);
+
+                        if (!isExistingBlock || blk.mediaAssetIds !== undefined) {
+                            for (const mId of collectMediaIdsFromBlock(blk)) {
+                                const mAsset = await media.findByIdInSchool(schoolId, mId);
+                                if (!mAsset) {
+                                    throw new NotFoundError(`Referenced media asset ${mId} not found in school`);
+                                }
+                                await executeMutation(
+                                    `INSERT INTO lesson_block_media_refs (school_id, lesson_block_id, media_asset_id) VALUES (?, ?, ?)`,
+                                    [String(schoolId), currentBlockId, mId],
+                                    connection
+                                );
+                            }
+                        }
+
                         if (blk.blockType === "PRESENTATION") {
-                            const pRes = await executeMutation(
-                                `INSERT INTO presentations (public_id, school_id, lesson_block_id, title)
-                                 VALUES (?, ?, ?, ?)`,
-                                [crypto.randomUUID(), String(schoolId), newBlockId, blk.title],
+                            const existingPres = await executeQuery(
+                                `SELECT id FROM presentations WHERE school_id = ? AND lesson_block_id = ? LIMIT 1`,
+                                [String(schoolId), currentBlockId],
                                 connection
                             );
-                            await executeMutation(
-                                `INSERT INTO presentation_slides (public_id, school_id, presentation_id, slide_number, title)
-                                 VALUES (?, ?, ?, 1, 'Slide 1')`,
-                                [crypto.randomUUID(), String(schoolId), String(pRes.insertId)],
-                                connection
-                            );
+                            if (existingPres.length === 0) {
+                                const pRes = await executeMutation(
+                                    `INSERT INTO presentations (public_id, school_id, lesson_block_id, title)
+                                     VALUES (?, ?, ?, ?)`,
+                                    [crypto.randomUUID(), String(schoolId), currentBlockId, blk.title],
+                                    connection
+                                );
+                                await executeMutation(
+                                    `INSERT INTO presentation_slides (public_id, school_id, presentation_id, slide_number, title)
+                                     VALUES (?, ?, ?, 1, 'Slide 1')`,
+                                    [crypto.randomUUID(), String(schoolId), String(pRes.insertId)],
+                                    connection
+                                );
+                            }
                         }
+                    }
+                }
+
+                for (const obId of existingBlockSet) {
+                    if (!retainedBlockIds.includes(obId)) {
+                        await executeMutation(`DELETE FROM lesson_blocks WHERE school_id = ? AND id = ?`, [String(schoolId), obId], connection);
+                    }
+                }
+                for (const osId of existingStageSet) {
+                    if (!retainedStageIds.includes(osId)) {
+                        await executeMutation(`DELETE FROM lesson_stages WHERE school_id = ? AND id = ?`, [String(schoolId), osId], connection);
                     }
                 }
 
@@ -585,7 +701,7 @@ export const createStudioService = ({
                 const tree = await repository.hydrateVersionTree(schoolId, lessonId, draft.id, connection);
                 const stage = tree.stages.find((s) => s.id === String(stageId));
                 if (!stage) throw new NotFoundError("Lesson stage not found in draft");
-                const nextOrder = tree.stages.length + 1;
+                const nextOrder = tree.stages.reduce((mx, s) => Math.max(mx, Number(s.sortOrder || 0)), 0) + 1;
                 const stRes = await executeMutation(
                     `INSERT INTO lesson_stages (public_id, school_id, lesson_version_id, stage_type, title, description, sort_order, estimated_duration_minutes, stage_config)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -760,12 +876,16 @@ export const createStudioService = ({
         async reorderBlocks({ schoolId, teacherId, lessonId, targetStageId, blockIds, expectedRevision, lockToken = null }) {
             return withTransaction(async (connection) => {
                 const { draft } = await assertEditableDraft({ schoolId, teacherId, lessonId, expectedRevision, lockToken, connection });
+                const uniqueIds = blockIds.map(String);
+                if (new Set(uniqueIds).size !== uniqueIds.length) {
+                    throw new UnprocessableEntityError("blockIds must not contain duplicates", "VALIDATION_FAILED");
+                }
                 if (targetStageId) {
                     const st = await executeQuery(`SELECT id FROM lesson_stages WHERE school_id = ? AND id = ? AND lesson_version_id = ? LIMIT 1`, [String(schoolId), String(targetStageId), String(draft.id)], connection);
                     if (st.length === 0) throw new NotFoundError("Target stage not found in draft");
                 }
-                for (let i = 0; i < blockIds.length; i += 1) {
-                    const bId = String(blockIds[i]);
+                for (let i = 0; i < uniqueIds.length; i += 1) {
+                    const bId = uniqueIds[i];
                     const valid = await executeQuery(
                         `SELECT lb.id FROM lesson_blocks lb INNER JOIN lesson_stages ls ON ls.id = lb.lesson_stage_id AND ls.school_id = lb.school_id WHERE lb.school_id = ? AND lb.id = ? AND ls.lesson_version_id = ? LIMIT 1`,
                         [String(schoolId), bId, String(draft.id)],
@@ -1004,6 +1124,22 @@ export const createStudioService = ({
                     ],
                     connection
                 );
+                if (payload.mediaAssetId !== undefined) {
+                    await executeMutation(
+                        `DELETE FROM slide_element_media_refs WHERE school_id = ? AND slide_element_id = ?`,
+                        [String(schoolId), String(elementId)],
+                        connection
+                    );
+                    if (payload.mediaAssetId !== null) {
+                        const m = await media.findByIdInSchool(schoolId, payload.mediaAssetId);
+                        if (!m) throw new NotFoundError("Referenced media asset not found");
+                        await executeMutation(
+                            `INSERT INTO slide_element_media_refs (school_id, slide_element_id, media_asset_id) VALUES (?, ?, ?)`,
+                            [String(schoolId), String(elementId), String(payload.mediaAssetId)],
+                            connection
+                        );
+                    }
+                }
                 await repository.incrementVersionRevision(schoolId, draft.id, connection);
                 return { elementId: String(elementId), revisionNumber: Number(draft.revisionNumber) + 1 };
             });
@@ -1175,6 +1311,11 @@ export const createStudioService = ({
                         errors.push({ issueCode: "EMPTY_PRESENTATION", severity: "ERROR", category: "PRESENTATION", message: "Presentation block must contain at least one slide", stageId: st.id, blockId: blk.id, fieldPath: "presentation.slides", suggestedAction: "Add a slide to the presentation" });
                     }
                     for (const m of blk.mediaRefs || []) mediaIds.push(m.mediaAssetId);
+                    for (const sl of blk.presentation?.slides || []) {
+                        for (const el of sl.elements || []) {
+                            for (const mId of el.mediaAssetIds || []) mediaIds.push(mId);
+                        }
+                    }
                 }
             }
             if (totalBlocks === 0) {
@@ -1533,13 +1674,17 @@ export const createStudioService = ({
                             throw new UnprocessableEntityError("Only PUBLISHED lesson versions can be scheduled", "VERSION_NOT_PUBLISHED");
                         }
 
+                        const tzRows = await executeQuery(`SELECT timezone FROM schools WHERE id = ? LIMIT 1`, [String(schoolId)], connection);
+                        const schoolDate = getSchoolDate(resolveSafeTimezone(tzRows[0]?.timezone));
                         const taRows = await executeQuery(
                             `SELECT ta.id AS teacherAssignmentId, sec.class_id AS classId, sec.academic_year_id AS academicYearId
                              FROM teacher_assignments ta
                              INNER JOIN sections sec ON sec.id = ta.section_id AND sec.school_id = ta.school_id
                              WHERE ta.school_id = ? AND ta.teacher_id = ? AND ta.section_id = ? AND ta.is_active = 1
+                               AND (ta.start_date IS NULL OR ta.start_date <= ?)
+                               AND (ta.end_date IS NULL OR ta.end_date >= ?)
                              LIMIT 1`,
-                            [String(schoolId), String(teacherId), String(payload.sectionId)],
+                            [String(schoolId), String(teacherId), String(payload.sectionId), schoolDate, schoolDate],
                             connection
                         );
                         if (taRows.length === 0) {
@@ -1549,6 +1694,19 @@ export const createStudioService = ({
                         const secInfo = taRows[0];
                         if (String(secInfo.classId) !== String(lesson.classId)) {
                             throw new UnprocessableEntityError("Lesson class does not match target section class", "SECTION_CLASS_MISMATCH");
+                        }
+
+                        const subAssignRows = await executeQuery(
+                            `SELECT id FROM teacher_subject_assignments
+                             WHERE school_id = ? AND teacher_id = ? AND section_id = ? AND subject_id = ? AND is_active = 1
+                               AND (start_date IS NULL OR start_date <= ?)
+                               AND (end_date IS NULL OR end_date >= ?)
+                             LIMIT 1`,
+                            [String(schoolId), String(teacherId), String(payload.sectionId), String(lesson.subjectId), schoolDate, schoolDate],
+                            connection
+                        );
+                        if (subAssignRows.length === 0) {
+                            throw new ForbiddenError("You are not assigned to teach this lesson's subject in this section", "SUBJECT_ASSIGNMENT_REQUIRED");
                         }
 
                         const overlap = await executeQuery(
@@ -1640,6 +1798,15 @@ export const createStudioService = ({
             if (new Date(nextEnd) <= new Date(nextStart)) {
                 throw new UnprocessableEntityError("endsAt must be after startsAt", "INVALID_SCHEDULE_WINDOW");
             }
+            const overlap = await executeQuery(
+                `SELECT id FROM lesson_schedules
+                 WHERE school_id = ? AND section_id = ? AND id <> ? AND schedule_status = 'SCHEDULED'
+                   AND starts_at < ? AND ends_at > ? LIMIT 1`,
+                [String(schoolId), String(current.section_id), String(scheduleId), toMysqlDatetime3(nextEnd), toMysqlDatetime3(nextStart)]
+            );
+            if (overlap.length > 0) {
+                throw new ConflictError("Section already has a conflicting scheduled lesson in that time slot", null, "SCHEDULE_CONFLICT");
+            }
             const durationMinutes = Math.round((new Date(nextEnd) - new Date(nextStart)) / 60000);
             await executeMutation(
                 `UPDATE lesson_schedules SET starts_at = ?, ends_at = ?, duration_minutes = ? WHERE school_id = ? AND id = ?`,
@@ -1683,12 +1850,14 @@ export const createStudioService = ({
 
         async getLessonOverlaysForTimetable({ schoolId, teacherId, fromDate, toDate }) {
             const schoolRows = await executeQuery(`SELECT timezone FROM schools WHERE id = ? LIMIT 1`, [String(schoolId)]);
-            const tz = schoolRows[0]?.timezone || "Asia/Kolkata";
+            const tz = resolveSafeTimezone(schoolRows[0]?.timezone);
+            const fromUtc = toMysqlDatetime3(localDateTimeToUtcIso(fromDate, "00:00:00", tz));
+            const toUtc = toMysqlDatetime3(localDateTimeToUtcIso(toDate, "23:59:59", tz)).replace(".000", ".999");
             const schedules = await repository.getSchedulesForWindow(
                 schoolId,
                 teacherId,
-                toMysqlDatetime3(`${fromDate}T00:00:00.000Z`),
-                toMysqlDatetime3(`${toDate}T23:59:59.999Z`)
+                fromUtc,
+                toUtc
             );
             return {
                 status: "OK",
@@ -1698,6 +1867,8 @@ export const createStudioService = ({
                     lessonVersionId: String(s.lessonVersionId),
                     sectionId: String(s.sectionId),
                     subjectId: String(s.subjectId),
+                    startsAt: new Date(s.startsAt).toISOString(),
+                    endsAt: new Date(s.endsAt).toISOString(),
                     date: getSchoolDate(tz, new Date(s.startsAt)),
                     status: s.status
                 }))

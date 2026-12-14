@@ -126,6 +126,35 @@ export const createAssessmentsService = ({
         }
     };
 
+    const validateRubricBreakdown = async ({ schoolId, rubricVersionId, rubricBreakdown, maxMarks, connection }) => {
+        if (!rubricBreakdown || rubricBreakdown.length === 0) return;
+        if (!rubricVersionId) {
+            throw new UnprocessableEntityError("rubricBreakdown cannot be supplied for a question without a rubric", "RUBRIC_NOT_ATTACHED");
+        }
+        const rubric = await repository.findRubricVersionInSchool(schoolId, rubricVersionId, connection);
+        if (!rubric) {
+            throw new UnprocessableEntityError("Associated rubric version not found", "RUBRIC_NOT_FOUND");
+        }
+        const criteriaMap = new Map((rubric.criteriaData || []).map((c) => [String(c.criterionId), c]));
+        let total = 0;
+        for (const entry of rubricBreakdown) {
+            const criterion = criteriaMap.get(String(entry.criterionId));
+            if (!criterion) {
+                throw new UnprocessableEntityError(`Unknown rubric criterion ${entry.criterionId}`, "INVALID_RUBRIC_CRITERION");
+            }
+            if (Number(entry.marksAwarded) < 0 || Number(entry.marksAwarded) > Number(criterion.maxMarks)) {
+                throw new UnprocessableEntityError(
+                    `Marks for rubric criterion ${entry.criterionId} must be between 0 and ${criterion.maxMarks}`,
+                    "RUBRIC_MARKS_OUT_OF_RANGE"
+                );
+            }
+            total += Number(entry.marksAwarded);
+        }
+        if (round2(total) > Number(maxMarks)) {
+            throw new UnprocessableEntityError(`Total rubric marks (${round2(total)}) cannot exceed question maxMarks (${maxMarks})`, "RUBRIC_MARKS_OUT_OF_RANGE");
+        }
+    };
+
     const createQuestionAndVersion = async ({ schoolId, teacherId, subjectId, classId, q, executor }) => {
         await validateQuestionDependencies({ schoolId, classId, subjectId, q, executor });
         const questionId = await repository.insertBankQuestion(
@@ -313,7 +342,7 @@ export const createAssessmentsService = ({
 
             if (resp && resp.manualScore !== null) {
                 manualSum += Number(resp.manualScore);
-                if (manual) hasManual = true;
+                hasManual = true;
             } else if (resp && resp.autoScore !== null) {
                 autoSum += Number(resp.autoScore);
             } else if (manual) {
@@ -350,8 +379,14 @@ export const createAssessmentsService = ({
         const gradeLabel = allGraded ? computeGradeLabel(percentage, assignment.passingMarks, awardedForResult) : null;
 
         const existingResult = await repository.findResultByAttemptId(schoolId, attempt.id, connection);
+        const afterClosingAllowed =
+            assignment.resultReleaseMode === "AFTER_CLOSING" &&
+            (assignment.assignmentStatus === "CLOSED" || Date.now() >= new Date(assignment.availableUntil).getTime());
         const shouldAutoRelease =
-            allGraded && (releaseNow || assignment.resultReleaseMode === "AUTO_AFTER_GRADING" || existingResult?.isReleased);
+            allGraded &&
+            (existingResult?.isReleased ||
+                assignment.resultReleaseMode === "AUTO_AFTER_GRADING" ||
+                (releaseNow && afterClosingAllowed));
 
         const resultStatus = !allGraded
             ? (responses.some((r) => r.finalScore !== null) ? "PARTIALLY_GRADED" : "NOT_GRADED")
@@ -560,6 +595,12 @@ export const createAssessmentsService = ({
                         throw new ConflictError("No editable draft version exists; create a new draft version first", null, "VERSION_IMMUTABLE");
                     }
                     await repository.updateDraftVersionFields(schoolId, assessment.currentDraftVersionId, payload, connection);
+                    if (payload.passingMarks !== undefined) {
+                        const updatedDraft = await repository.findVersionById(schoolId, assessmentId, assessment.currentDraftVersionId, connection);
+                        if (updatedDraft && updatedDraft.passingMarks !== null && updatedDraft.totalMarks > 0 && updatedDraft.passingMarks > updatedDraft.totalMarks) {
+                            throw new UnprocessableEntityError("passingMarks cannot exceed totalMarks", "INVALID_PASSING_MARKS");
+                        }
+                    }
                 }
 
                 await repository.insertAuditLog(
@@ -811,6 +852,15 @@ export const createAssessmentsService = ({
                             if (!existingQv) {
                                 throw new UnprocessableEntityError(`Question version ${item.questionVersionId} not found in school`, "INVALID_QUESTION_VERSION");
                             }
+                            if (existingQv.questionStatus !== "ACTIVE") {
+                                throw new ConflictError("Archived bank question cannot be added to an assessment", null, "QUESTION_ARCHIVED");
+                            }
+                            if (String(existingQv.createdBy) !== String(teacherId)) {
+                                throw new ForbiddenError("You do not own this bank question", "QUESTION_OWNERSHIP_REQUIRED");
+                            }
+                            if (String(existingQv.subjectId) !== String(assessment.subjectId)) {
+                                throw new UnprocessableEntityError("Imported bank question subject does not match assessment subject", "SUBJECT_MISMATCH");
+                            }
                             qvId = existingQv.id;
                         } else {
                             const created = await createQuestionAndVersion({
@@ -987,6 +1037,17 @@ export const createAssessmentsService = ({
                     if (!authorized) {
                         throw new ForbiddenError("You are not assigned to teach this class and subject", "SECTION_SUBJECT_ASSIGNMENT_REQUIRED");
                     }
+                } else {
+                    const authorized = await repository.isTeacherAuthorizedForSubject(
+                        schoolId,
+                        teacherId,
+                        payload.subjectId,
+                        schoolDate,
+                        connection
+                    );
+                    if (!authorized) {
+                        throw new ForbiddenError("You are not assigned to teach this subject", "SECTION_SUBJECT_ASSIGNMENT_REQUIRED");
+                    }
                 }
 
                 const { questionId, questionVersionId } = await createQuestionAndVersion({
@@ -1026,11 +1087,27 @@ export const createAssessmentsService = ({
                 if (String(question.createdBy) !== String(teacherId)) {
                     throw new ForbiddenError("You do not own this bank question", "QUESTION_OWNERSHIP_REQUIRED");
                 }
-                if (payload.topicId) {
+                const effectiveTopicId = payload.topicId !== undefined ? payload.topicId : question.topicId;
+                const effectiveClassId = payload.classId !== undefined ? payload.classId : question.classId;
+                if (payload.classId) {
+                    const { schoolDate } = await getSchoolDateNow(schoolId, connection);
+                    const authorized = await repository.isTeacherAuthorizedForClassSubject(
+                        schoolId,
+                        teacherId,
+                        payload.classId,
+                        question.subjectId,
+                        schoolDate,
+                        connection
+                    );
+                    if (!authorized) {
+                        throw new ForbiddenError("You are not assigned to teach this class and subject", "SECTION_SUBJECT_ASSIGNMENT_REQUIRED");
+                    }
+                }
+                if (effectiveTopicId && (payload.topicId !== undefined || payload.classId !== undefined)) {
                     const matched = await repository.validateTopicsInSchool(
                         schoolId,
-                        [payload.topicId],
-                        { classId: payload.classId ?? question.classId, subjectId: question.subjectId },
+                        [effectiveTopicId],
+                        { classId: effectiveClassId, subjectId: question.subjectId },
                         connection
                     );
                     if (matched.length === 0) {
@@ -1123,6 +1200,12 @@ export const createAssessmentsService = ({
                     const existingQv = await repository.findQuestionVersionById(schoolId, payload.questionVersionId, connection);
                     if (!existingQv) {
                         throw new NotFoundError("Question version not found in school");
+                    }
+                    if (existingQv.questionStatus !== "ACTIVE") {
+                        throw new ConflictError("Archived bank question cannot be added to an assessment", null, "QUESTION_ARCHIVED");
+                    }
+                    if (String(existingQv.createdBy) !== String(teacherId)) {
+                        throw new ForbiddenError("You do not own this bank question", "QUESTION_OWNERSHIP_REQUIRED");
                     }
                     if (String(existingQv.subjectId) !== String(assessment.subjectId)) {
                         throw new UnprocessableEntityError("Imported bank question subject does not match assessment subject", "SUBJECT_MISMATCH");
@@ -1438,8 +1521,8 @@ export const createAssessmentsService = ({
         async updateAssignment({ schoolId, teacherId, assignmentId, payload }) {
             return withTransaction(async (connection) => {
                 const existing = await assertOwnedAssignment(schoolId, teacherId, assignmentId, connection, { forUpdate: true });
-                if (existing.assignmentStatus === "CANCELLED") {
-                    throw new ConflictError("Cancelled assignment cannot be modified", null, "ASSIGNMENT_CANCELLED");
+                if (existing.assignmentStatus === "CANCELLED" || existing.assignmentStatus === "CLOSED") {
+                    throw new ConflictError(`Assignment in status ${existing.assignmentStatus} cannot be modified`, null, "ASSIGNMENT_LOCKED");
                 }
                 const nextFrom = payload.availableFrom ? toMysqlDatetime3(payload.availableFrom) : existing.availableFrom;
                 const nextUntil = payload.availableUntil ? toMysqlDatetime3(payload.availableUntil) : existing.availableUntil;
@@ -1464,7 +1547,7 @@ export const createAssessmentsService = ({
         },
 
         async transitionAssignment({ schoolId, teacherId, assignmentId, action }) {
-            return withTransaction(async (connection) => {
+            const transitionOut = await withTransaction(async (connection) => {
                 const existing = await assertOwnedAssignment(schoolId, teacherId, assignmentId, connection, { forUpdate: true });
                 const transitions = {
                     activate: { from: ["SCHEDULED"], to: "ACTIVE" },
@@ -1491,8 +1574,28 @@ export const createAssessmentsService = ({
                     },
                     connection
                 );
-                return repository.findAssignmentById(schoolId, assignmentId, connection);
+                const updated = await repository.findAssignmentById(schoolId, assignmentId, connection);
+                const eligibleStudentUserIds = rule.to === "ACTIVE"
+                    ? await repository.listEligibleStudentUserIds(schoolId, assignmentId, connection)
+                    : [];
+                return { updated, newStatus: rule.to, eligibleStudentUserIds };
             });
+
+            if (transitionOut.newStatus === "ACTIVE" && transitionOut.eligibleStudentUserIds.length > 0) {
+                await dispatchNotificationSafe({
+                    schoolId,
+                    recipientUserIds: transitionOut.eligibleStudentUserIds,
+                    category: "ASSESSMENT",
+                    eventType: "ASSESSMENT_ASSIGNED",
+                    title: `New Assessment: ${transitionOut.updated.assessmentTitle}`,
+                    body: `A new assessment has been assigned to ${transitionOut.updated.className} - ${transitionOut.updated.sectionName}.`,
+                    sourceType: "ASSESSMENT_ASSIGNMENT",
+                    sourceId: transitionOut.updated.id,
+                    sourceEventId: `assessment_assigned_${transitionOut.updated.id}`
+                });
+            }
+
+            return transitionOut.updated;
         },
 
         async updateAssignmentStudentEligibility({ schoolId, teacherId, assignmentId, studentId, payload }) {
@@ -1571,6 +1674,14 @@ export const createAssessmentsService = ({
                     );
                 }
 
+                await validateRubricBreakdown({
+                    schoolId,
+                    rubricVersionId: resp.rubricVersionId,
+                    rubricBreakdown: payload.rubricBreakdown,
+                    maxMarks: resp.maxMarks,
+                    connection
+                });
+
                 const nextRev = await repository.getNextGradingRevision(schoolId, responseId, connection);
                 await repository.insertGradeRecord(
                     {
@@ -1614,7 +1725,7 @@ export const createAssessmentsService = ({
         },
 
         async finalizeAttemptGrade({ schoolId, teacherId, attemptId, payload = {} }) {
-            return withTransaction(async (connection) => {
+            const finalized = await withTransaction(async (connection) => {
                 const attempt = await repository.findAttemptById(schoolId, attemptId, connection, { forUpdate: true });
                 if (!attempt) {
                     throw new NotFoundError("Assessment attempt not found");
@@ -1623,6 +1734,9 @@ export const createAssessmentsService = ({
                 if (attempt.attemptStatus === "IN_PROGRESS" || attempt.attemptStatus === "VOIDED") {
                     throw new ConflictError(`Cannot finalize attempt in status ${attempt.attemptStatus}`, null, "INVALID_ATTEMPT_STATE");
                 }
+
+                const priorResult = await repository.findResultByAttemptId(schoolId, attemptId, connection);
+                const wasReleased = Boolean(priorResult?.isReleased);
 
                 const versionQuestions = await repository.listVersionQuestions(schoolId, attempt.assessmentVersionId, connection);
                 const summary = await recomputeAttemptScoresInTx(
@@ -1673,10 +1787,32 @@ export const createAssessmentsService = ({
                 );
 
                 return {
+                    assignment,
+                    studentId: String(attempt.studentId),
+                    newlyReleased: !wasReleased && summary.isReleased,
                     attempt: await repository.findAttemptById(schoolId, attemptId, connection),
                     result: await repository.findResultByAttemptId(schoolId, attemptId, connection)
                 };
             });
+
+            if (finalized.newlyReleased) {
+                await dispatchNotificationSafe({
+                    schoolId,
+                    recipientUserIds: [finalized.studentId],
+                    category: "ASSESSMENT",
+                    eventType: "ASSESSMENT_RESULTS_RELEASED",
+                    title: `Results Released: ${finalized.assignment.assessmentTitle}`,
+                    body: `Your results for ${finalized.assignment.assessmentTitle} are now available.`,
+                    sourceType: "ASSESSMENT_ASSIGNMENT",
+                    sourceId: finalized.assignment.id,
+                    sourceEventId: `results_released_attempt_${attemptId}`
+                });
+            }
+
+            return {
+                attempt: finalized.attempt,
+                result: finalized.result
+            };
         },
 
         async regradeAttempt({ schoolId, teacherId, attemptId, payload }) {
@@ -1744,6 +1880,13 @@ export const createAssessmentsService = ({
                         if (rg.marksAwarded < minAllowed || rg.marksAwarded > resp.maxMarks) {
                             throw new UnprocessableEntityError(`marksAwarded out of bounds for response ${rg.responseId}`, "MARKS_OUT_OF_RANGE");
                         }
+                        await validateRubricBreakdown({
+                            schoolId,
+                            rubricVersionId: resp.rubricVersionId,
+                            rubricBreakdown: rg.rubricBreakdown,
+                            maxMarks: resp.maxMarks,
+                            connection
+                        });
                         const nextRev = await repository.getNextGradingRevision(schoolId, resp.id, connection);
                         await repository.insertGradeRecord(
                             {
@@ -1850,7 +1993,7 @@ export const createAssessmentsService = ({
                     body: `Your results for ${releaseOut.assignment.assessmentTitle} are now available.`,
                     sourceType: "ASSESSMENT_ASSIGNMENT",
                     sourceId: releaseOut.assignment.id,
-                    sourceEventId: `results_released_${releaseOut.assignment.id}`
+                    sourceEventId: `results_released_${releaseOut.assignment.id}_${Date.now()}`
                 });
             }
 
@@ -1999,7 +2142,17 @@ export const createAssessmentsService = ({
             if (!attempt || String(attempt.studentId) !== String(studentId)) {
                 throw new NotFoundError("Assessment attempt not found");
             }
+            if (attempt.attemptStatus !== "IN_PROGRESS") {
+                throw new ConflictError("Only IN_PROGRESS attempts can be resumed", null, "ATTEMPT_NOT_IN_PROGRESS");
+            }
+            const membership = await repository.findAssignmentStudent(schoolId, attempt.assignmentId, studentId);
+            if (!membership || membership.eligibilityStatus !== "ELIGIBLE") {
+                throw new ForbiddenError("You are not eligible for this assessment assignment", "STUDENT_NOT_ELIGIBLE");
+            }
             const assignment = await repository.findAssignmentById(schoolId, attempt.assignmentId);
+            if (!assignment || assignment.assignmentStatus === "CANCELLED") {
+                throw new ConflictError("Assessment assignment has been cancelled", null, "ASSESSMENT_CANCELLED");
+            }
             const [versionQuestions, responses] = await Promise.all([
                 repository.listVersionQuestions(schoolId, attempt.assessmentVersionId),
                 repository.listAttemptResponses(schoolId, attemptId)
@@ -2059,6 +2212,9 @@ export const createAssessmentsService = ({
                     throw new NotFoundError("Assessment attempt not found");
                 }
                 const assignment = await repository.findAssignmentById(schoolId, attempt.assignmentId, connection);
+                if (!assignment || assignment.assignmentStatus === "CANCELLED") {
+                    throw new ConflictError("Assessment assignment has been cancelled", null, "ASSESSMENT_CANCELLED");
+                }
                 const versionQuestions = await repository.listVersionQuestions(schoolId, attempt.assessmentVersionId, connection);
 
                 if (attempt.attemptStatus !== "IN_PROGRESS") {
@@ -2212,7 +2368,30 @@ export const createAssessmentsService = ({
         },
 
         async getStudentAttemptSummary({ schoolId, studentId, attemptId }) {
-            return this.resumeStudentAttempt({ schoolId, studentId, attemptId });
+            const attempt = await repository.findAttemptById(schoolId, attemptId);
+            if (!attempt || String(attempt.studentId) !== String(studentId)) {
+                throw new NotFoundError("Assessment attempt not found");
+            }
+            if (attempt.attemptStatus === "IN_PROGRESS" || attempt.attemptStatus === "VOIDED") {
+                throw new ConflictError(`Attempt summary is not available in status ${attempt.attemptStatus}`, null, "INVALID_ATTEMPT_STATE");
+            }
+            const membership = await repository.findAssignmentStudent(schoolId, attempt.assignmentId, studentId);
+            if (!membership || membership.eligibilityStatus !== "ELIGIBLE") {
+                throw new ForbiddenError("You are not eligible for this assessment assignment", "STUDENT_NOT_ELIGIBLE");
+            }
+            const assignment = await repository.findAssignmentById(schoolId, attempt.assignmentId);
+            if (!assignment || assignment.assignmentStatus === "CANCELLED") {
+                throw new ConflictError("Assessment assignment has been cancelled", null, "ASSESSMENT_CANCELLED");
+            }
+            const [versionQuestions, responses] = await Promise.all([
+                repository.listVersionQuestions(schoolId, attempt.assessmentVersionId),
+                repository.listAttemptResponses(schoolId, attemptId)
+            ]);
+            const detail = await serializeStudentAttemptDetail({ schoolId, assignment, attempt, responses, versionQuestions });
+            if (!detail.result.isReleased) {
+                throw new ForbiddenError("Assessment results have not been released yet", "RESULTS_NOT_RELEASED");
+            }
+            return detail;
         },
 
         // Admin Read-Only Monitoring

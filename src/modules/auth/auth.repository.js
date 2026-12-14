@@ -61,7 +61,7 @@ export const createAuthSession = async ({
             ip_address,
             expires_at,
             last_seen_at
-        ) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP(3))`,
+        ) VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3))`,
         [
             String(schoolId),
             String(userId),
@@ -106,7 +106,7 @@ export const updatePasswordAndBumpTokenVersion = async ({
 export const revokeActiveAuthSessions = async ({ userId, schoolId }, connection) => {
     await executeMutation(
         `UPDATE auth_sessions
-         SET revoked_at = CURRENT_TIMESTAMP(3)
+         SET revoked_at = UTC_TIMESTAMP(3)
          WHERE school_id = ?
            AND user_id = ?
            AND revoked_at IS NULL`,
@@ -142,7 +142,7 @@ export const listActiveAuthSessions = async (userId, schoolId) => {
          WHERE school_id = ?
            AND user_id = ?
            AND revoked_at IS NULL
-           AND expires_at > CURRENT_TIMESTAMP(3)
+           AND expires_at > UTC_TIMESTAMP(3)
          ORDER BY created_at DESC`,
         [String(schoolId), String(userId)]
     );

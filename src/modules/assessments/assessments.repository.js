@@ -114,6 +114,30 @@ export const createAssessmentsRepository = (query = executeQuery, mutate = execu
         return rows.length > 0;
     },
 
+    async isTeacherAuthorizedForSubject(schoolId, teacherId, subjectId, schoolDate, executor = null) {
+        const rows = await query(
+            `SELECT tsa.id
+             FROM teacher_subject_assignments tsa
+             INNER JOIN teacher_assignments ta
+                ON ta.school_id = tsa.school_id
+               AND ta.teacher_id = tsa.teacher_id
+               AND ta.section_id = tsa.section_id
+               AND ta.is_active = 1
+               AND (ta.start_date IS NULL OR ta.start_date <= ?)
+               AND (ta.end_date IS NULL OR ta.end_date >= ?)
+             WHERE tsa.school_id = ?
+               AND tsa.teacher_id = ?
+               AND tsa.subject_id = ?
+               AND tsa.is_active = 1
+               AND (tsa.start_date IS NULL OR tsa.start_date <= ?)
+               AND (tsa.end_date IS NULL OR tsa.end_date >= ?)
+             LIMIT 1`,
+            [schoolDate, schoolDate, String(schoolId), String(teacherId), String(subjectId), schoolDate, schoolDate],
+            executor
+        );
+        return rows.length > 0;
+    },
+
     async findTeacherSectionSubjectAuthorization(schoolId, teacherId, sectionId, subjectId, schoolDate, executor = null) {
         const rows = await query(
             `SELECT ta.id AS teacherAssignmentId,
@@ -279,6 +303,8 @@ export const createAssessmentsRepository = (query = executeQuery, mutate = execu
                 params.push(filters.versionStatus);
             } else if (filters.versionStatus === "PUBLISHED") {
                 where.push("pv.id IS NOT NULL");
+            } else if (filters.versionStatus === "ARCHIVED") {
+                where.push("(dv.version_status = 'ARCHIVED' OR pv.version_status = 'ARCHIVED' OR a.status = 'ARCHIVED')");
             }
         }
         if (filters.search) {
@@ -1307,6 +1333,17 @@ export const createAssessmentsRepository = (query = executeQuery, mutate = execu
             executor
         );
         return rows[0] ?? null;
+    },
+
+    async listEligibleStudentUserIds(schoolId, assignmentId, executor = null) {
+        const rows = await query(
+            `SELECT student_id AS studentId
+             FROM assessment_assignment_students
+             WHERE school_id = ? AND assignment_id = ? AND eligibility_status = 'ELIGIBLE'`,
+            [String(schoolId), String(assignmentId)],
+            executor
+        );
+        return rows.map((r) => String(r.studentId));
     },
 
     async updateAssignmentStudentEligibility(schoolId, assignmentId, studentId, eligibilityStatus, executor) {

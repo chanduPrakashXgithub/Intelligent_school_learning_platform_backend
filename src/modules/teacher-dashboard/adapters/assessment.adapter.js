@@ -30,7 +30,7 @@ export async function getPendingGradingTasks(schoolId, teacherId, limit = 100, _
             dueAt: row.dueDate ? new Date(row.dueDate).toISOString() : (row.oldestSubmittedAt ? new Date(row.oldestSubmittedAt).toISOString() : null),
             priority: "HIGH",
             status: "OPEN",
-            actionPath: `/teacher/assessments/assignments/${row.assignmentId}/submissions`
+            actionPath: `/teacher/assessment-assignments/${row.assignmentId}/submissions`
         }));
         return { status: "SUCCESS", data: mapped, operation: "getPendingGradingTasks" };
     } catch {

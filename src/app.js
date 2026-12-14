@@ -49,7 +49,9 @@ const corsOptions = {
     allowedHeaders: [
         "Content-Type",
         "Authorization",
-        "X-Request-ID"
+        "X-Request-ID",
+        "Idempotency-Key",
+        "X-Edit-Lock-Token"
     ],
 
     credentials: true

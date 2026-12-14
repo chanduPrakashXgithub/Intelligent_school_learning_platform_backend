@@ -19,10 +19,10 @@ export const createStudioController = (service = studioService) => ({
         return ApiResponse.success(res, await service.getTopicDetail({ schoolId: req.context.schoolId, topicId: req.validated.params.topicId }));
     },
     async searchContentLibrary(req, res) {
-        return ApiResponse.success(res, await service.searchContentLibrary({ schoolId: req.context.schoolId, query: req.validated.query }));
+        return ApiResponse.success(res, await service.searchContentLibrary({ schoolId: req.context.schoolId, teacherId: req.user.teacherId, query: req.validated.query }));
     },
     async getContentLibraryVersion(req, res) {
-        return ApiResponse.success(res, await service.getContentLibraryVersion({ schoolId: req.context.schoolId, ...req.validated.params }));
+        return ApiResponse.success(res, await service.getContentLibraryVersion({ schoolId: req.context.schoolId, teacherId: req.user.teacherId, ...req.validated.params }));
     },
     async listLessons(req, res) {
         return ApiResponse.success(res, await service.listLessons({ schoolId: req.context.schoolId, teacherId: req.user.teacherId, query: req.validated.query }));

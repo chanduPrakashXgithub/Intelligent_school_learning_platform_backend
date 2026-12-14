@@ -28,6 +28,12 @@ const loginRateLimiter = createRateLimiter({
     keyPrefix: "auth-login"
 });
 
+const changePasswordRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: env.NODE_ENV === "production" ? 10 : 500,
+    keyPrefix: "auth-change-password"
+});
+
 router.post(
     "/login",
     loginRateLimiter,
@@ -46,6 +52,7 @@ router.post(
     "/change-password",
     authenticate,
     tenantContext,
+    changePasswordRateLimiter,
     validate(changePasswordSchema),
     changePassword
 );

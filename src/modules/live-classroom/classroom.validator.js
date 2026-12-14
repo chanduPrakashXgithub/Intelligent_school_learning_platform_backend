@@ -39,6 +39,18 @@ export const sessionIdParamSchema = z.object({
     query: emptyQuery
 });
 
+export const updateSessionSchema = z.object({
+    body: z.object({
+        sessionTitle: z.string().trim().min(2).max(200).optional(),
+        waitingRoomEnabled: z.boolean().optional(),
+        scheduledStartAt: z.string().datetime().nullable().optional()
+    }).strict().refine((data) => Object.keys(data).length > 0, {
+        message: "At least one updatable session field must be provided"
+    }),
+    params: z.object({ sessionId: positiveIdSchema }).strict(),
+    query: emptyQuery
+});
+
 export const sessionCommandRevisionSchema = z.object({
     body: z.object({
         expectedRevision: z.coerce.number().int().min(0).optional(),

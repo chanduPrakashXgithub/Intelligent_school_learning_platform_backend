@@ -202,7 +202,7 @@ export const createTeacherClassesRepository = (query = executeQuery) => ({
     },
 
     async listAssignedSubjectsForScope({ schoolId, teacherId, classId = null, sectionId = null, schoolDate }) {
-        const params = [String(schoolId), String(teacherId), schoolDate, schoolDate];
+        const params = [schoolDate, schoolDate, String(schoolId), String(teacherId), schoolDate, schoolDate];
         const clauses = [];
         if (classId) {
             clauses.push("sec.class_id = ?");
@@ -220,6 +220,13 @@ export const createTeacherClassesRepository = (query = executeQuery) => ({
                 sub.name AS subjectName,
                 sub.code AS subjectCode
              FROM teacher_subject_assignments tsa
+             INNER JOIN teacher_assignments ta
+                ON ta.school_id = tsa.school_id
+               AND ta.teacher_id = tsa.teacher_id
+               AND ta.section_id = tsa.section_id
+               AND ta.is_active = 1
+               AND (ta.start_date IS NULL OR ta.start_date <= ?)
+               AND (ta.end_date IS NULL OR ta.end_date >= ?)
              INNER JOIN sections sec
                 ON sec.id = tsa.section_id AND sec.school_id = tsa.school_id
              INNER JOIN subjects sub
@@ -304,7 +311,7 @@ export const createTeacherClassesRepository = (query = executeQuery) => ({
         const fromSql = `FROM student_enrollments se ${joins.join(" ")} WHERE ${where.join(" AND ")}`;
 
         const countRows = await query(
-            `SELECT COUNT(DISTINCT se.student_id) AS total ${fromSql}`,
+            `SELECT COUNT(DISTINCT se.student_id, sec.id, ay.id) AS total ${fromSql}`,
             params
         );
         const total = Number(countRows[0]?.total ?? 0);
@@ -329,7 +336,7 @@ export const createTeacherClassesRepository = (query = executeQuery) => ({
                 ay.id AS academicYearId,
                 ay.name AS academicYearName
              ${fromSql}
-             ORDER BY ${sortExpr} ${direction}, u.id ASC
+             ORDER BY ${sortExpr} ${direction}, studentId ASC
              LIMIT ? OFFSET ?`,
             [...params, Number(limit), Number(offset)]
         );
@@ -380,9 +387,11 @@ export const createTeacherClassesRepository = (query = executeQuery) => ({
                 ON sp.school_id = se.school_id AND sp.user_id = se.student_id
              WHERE se.school_id = ?
                AND se.student_id = ?
+               AND se.status = 'ACTIVE'
+               AND ay.is_current = 1
                AND u.role = 'STUDENT'
                AND u.is_active = 1
-             ORDER BY FIELD(se.status, 'ACTIVE', 'TRANSFERRED', 'GRADUATED', 'WITHDRAWN', 'INACTIVE'), ay.end_date DESC
+             ORDER BY sec.id ASC
              LIMIT 1`,
             [String(teacherId), schoolDate, schoolDate, String(schoolId), String(studentId)]
         );

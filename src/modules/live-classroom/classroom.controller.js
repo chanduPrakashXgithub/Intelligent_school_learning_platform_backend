@@ -14,6 +14,12 @@ export const createLiveClassroomController = (service = liveClassroomService) =>
     async getSessionDetails(req, res) {
         return ApiResponse.success(res, await service.getSessionDetails({ schoolId: req.context.schoolId, userId: req.user.userId, role: req.user.role, sessionId: req.validated.params.sessionId }));
     },
+    async updateSession(req, res) {
+        return ApiResponse.success(res, await service.updateSession({ schoolId: req.context.schoolId, teacherId: req.user.teacherId, sessionId: req.validated.params.sessionId, payload: req.validated.body }));
+    },
+    async getSessionHistory(req, res) {
+        return ApiResponse.success(res, await service.getSessionHistory({ schoolId: req.context.schoolId, userId: req.user.userId, role: req.user.role, sessionId: req.validated.params.sessionId }));
+    },
     async openLobby(req, res) {
         return ApiResponse.success(res, await service.transitionSession({ schoolId: req.context.schoolId, teacherId: req.user.teacherId, sessionId: req.validated.params.sessionId, action: "open", ...req.validated.body }));
     },

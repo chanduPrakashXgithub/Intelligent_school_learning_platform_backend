@@ -346,6 +346,7 @@ export const createNotificationsRepository = (query = executeQuery, mutate = exe
              LEFT JOIN announcement_acknowledgments ack
                 ON ack.school_id = a.school_id AND ack.announcement_id = a.id AND ack.user_id = ?
              WHERE a.school_id = ? AND a.id = ? AND a.is_published = 1
+               AND (a.expires_at IS NULL OR a.expires_at > UTC_TIMESTAMP(3))
                AND (a.audience_scope IN ('SCHOOL_WIDE', 'TEACHERS') OR (a.audience_scope = 'SECTION' AND EXISTS (
                    SELECT 1 FROM teacher_assignments ta
                    WHERE ta.school_id = a.school_id AND ta.teacher_id = ? AND ta.section_id = a.section_id

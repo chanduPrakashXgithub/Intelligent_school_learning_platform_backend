@@ -40,6 +40,16 @@ export const createMediaService = ({
                     "AVATAR_TOO_LARGE"
                 );
             }
+        } else if (
+            (payload.assetType === "IMAGE" && !payload.mimeType.startsWith("image/")) ||
+            (payload.assetType === "VIDEO" && !payload.mimeType.startsWith("video/")) ||
+            (payload.assetType === "AUDIO" && !payload.mimeType.startsWith("audio/")) ||
+            ((payload.assetType === "PDF" || payload.assetType === "DOCUMENT") && payload.mimeType !== "application/pdf")
+        ) {
+            throw new UnprocessableEntityError(
+                `MIME type ${payload.mimeType} is not compatible with assetType ${payload.assetType}`,
+                "INVALID_MEDIA_MIME_TYPE"
+            );
         }
 
         const op = await executeIdempotent({

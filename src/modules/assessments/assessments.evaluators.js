@@ -569,9 +569,36 @@ export function sanitizePromptForStudent(questionType, promptData, shuffleOption
     delete clone.correctOptionId;
     delete clone.correctOptionIds;
     delete clone.answerKey;
+    delete clone.acceptedAnswers;
+    delete clone.expectedValue;
+    delete clone.pairs;
+    delete clone.correctOrder;
+    delete clone.expectedMapping;
+    delete clone.expectedSelection;
+    delete clone.expectedOrder;
 
-    if (shuffleOptions && Array.isArray(clone.options) && (questionType === "MCQ" || questionType === "MULTI_SELECT")) {
-        clone.options = [...clone.options].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    if (Array.isArray(clone.blanks)) {
+        clone.blanks = clone.blanks.map((blank) => {
+            if (!blank || typeof blank !== "object") return blank;
+            const b = { ...blank };
+            delete b.expectedAnswer;
+            delete b.acceptedAnswers;
+            delete b.answerKey;
+            return b;
+        });
+    }
+
+    if (Array.isArray(clone.options)) {
+        const sanitizedOpts = clone.options.map((opt) => {
+            if (!opt || typeof opt !== "object") return opt;
+            const o = { ...opt };
+            delete o.isCorrect;
+            delete o.correct;
+            return o;
+        });
+        clone.options = shuffleOptions && (questionType === "MCQ" || questionType === "MULTI_SELECT")
+            ? sanitizedOpts.sort((a, b) => String(a.id).localeCompare(String(b.id)))
+            : sanitizedOpts;
     }
     return clone;
 }

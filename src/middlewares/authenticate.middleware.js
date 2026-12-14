@@ -2,7 +2,7 @@ import jwt from "jsonwebtoken";
 
 import { env } from "../config/env.js";
 import { USER_ROLES } from "../config/constants.js";
-import { executeQuery } from "../core/database/query.js";
+import { executeMutation, executeQuery } from "../core/database/query.js";
 import { UnauthorizedError } from "../core/errors/unauthorized.error.js";
 
 const VALID_ROLES = new Set(Object.values(USER_ROLES));
@@ -129,7 +129,7 @@ export async function authenticate(req, res, next) {
 
     if (payload.sessionJti) {
         const sessionRows = await executeQuery(
-            `SELECT revoked_at
+            `SELECT revoked_at, expires_at
              FROM auth_sessions
              WHERE school_id = ?
                AND user_id = ?
@@ -137,9 +137,14 @@ export async function authenticate(req, res, next) {
              LIMIT 1`,
             [String(user.school_id), String(user.id), String(payload.sessionJti)]
         );
-        if (sessionRows.length > 0 && sessionRows[0].revoked_at !== null) {
+        const sess = sessionRows[0];
+        if (!sess || sess.revoked_at !== null || (sess.expires_at && new Date(sess.expires_at).getTime() <= Date.now())) {
             return next(invalidToken());
         }
+        executeMutation(
+            `UPDATE auth_sessions SET last_seen_at = UTC_TIMESTAMP(3) WHERE school_id = ? AND user_id = ? AND session_jti = ? AND revoked_at IS NULL`,
+            [String(user.school_id), String(user.id), String(payload.sessionJti)]
+        ).catch(() => {});
     }
 
     req.user = Object.freeze({

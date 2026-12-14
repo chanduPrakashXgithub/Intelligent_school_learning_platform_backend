@@ -122,7 +122,7 @@ export const createTeacherTimetableService = ({
                     effectiveRoomName = ex.revisedRoomName ?? entry.roomName;
                 }
 
-                if (blockingHoliday && scheduleStatus === "SCHEDULED") {
+                if (blockingHoliday && !["CANCELLED", "SUBSTITUTED_OUT"].includes(scheduleStatus)) {
                     scheduleStatus = "HOLIDAY_CLOSURE";
                 }
 
@@ -132,21 +132,31 @@ export const createTeacherTimetableService = ({
 
                 const startsAt = localDateTimeToUtcIso(date, effectiveStartTime, schoolTimezone);
                 const endsAt = localDateTimeToUtcIso(date, effectiveEndTime, schoolTimezone);
+                const occStartMs = new Date(startsAt).getTime();
+                const occEndMs = new Date(endsAt).getTime();
                 const occurrenceId = `${entry.entryId}_${date}`;
 
-                const matchedLesson = lessonOverlays.find(
+                const sameScopeLessons = lessonOverlays.filter(
                     (ls) =>
                         String(ls.sectionId) === String(entry.sectionId) &&
                         String(ls.subjectId) === String(entry.subjectId) &&
                         ls.date === date
-                ) ?? null;
+                );
+                const matchedLesson = sameScopeLessons.find((ls) => {
+                    if (!ls.startsAt || !ls.endsAt) return false;
+                    return new Date(ls.startsAt).getTime() < occEndMs && new Date(ls.endsAt).getTime() > occStartMs;
+                }) ?? (sameScopeLessons.length === 1 ? sameScopeLessons[0] : null);
 
                 const matchedSession = sessionOverlays.find(
                     (sess) =>
-                        (sess.timetableOccurrenceId && String(sess.timetableOccurrenceId) === String(entry.entryId)) ||
-                        (String(sess.sectionId) === String(entry.sectionId) &&
-                            String(sess.subjectId) === String(entry.subjectId) &&
-                            sess.date === date)
+                        sess.timetableOccurrenceId &&
+                        (String(sess.timetableOccurrenceId) === occurrenceId || String(sess.timetableOccurrenceId) === String(entry.entryId))
+                ) ?? sessionOverlays.find(
+                    (sess) =>
+                        !sess.timetableOccurrenceId &&
+                        String(sess.sectionId) === String(entry.sectionId) &&
+                        String(sess.subjectId) === String(entry.subjectId) &&
+                        sess.date === date
                 ) ?? null;
 
                 occurrences.push({
@@ -424,7 +434,11 @@ export const createTeacherTimetableService = ({
                 schoolId,
                 teacherId,
                 fromDate,
-                toDate
+                toDate,
+                classId: query.classId ?? null,
+                sectionId: query.sectionId ?? null,
+                subjectId: query.subjectId ?? null,
+                academicYearId: query.academicYearId ?? null
             });
 
             return {
@@ -529,9 +543,13 @@ export const createTeacherTimetableService = ({
         },
 
         async getTodayMetricsForDashboard(schoolId, teacherId, date) {
-            const dayItems = await this.getDailyScheduleForDashboard(schoolId, teacherId, date);
+            const [dayItems, upcomingItems] = await Promise.all([
+                this.getDailyScheduleForDashboard(schoolId, teacherId, date),
+                this.getUpcomingScheduleForDashboard(schoolId, teacherId, date, 7)
+            ]);
             return {
-                todayClasses: dayItems.length
+                todayClasses: dayItems.length,
+                upcomingClasses: upcomingItems.length
             };
         },
 
@@ -551,11 +569,18 @@ export const createTeacherTimetableService = ({
                 if (!occ.isActive) return false;
                 const oStart = new Date(occ.startsAt).getTime();
                 const oEnd = new Date(occ.endsAt).getTime();
-                return startMs < oEnd && endMs > oStart && String(occ.sectionId) === String(sectionId);
+                return startMs < oEnd && endMs > oStart;
             });
 
+            const meta = await repository.getFilterMetadata({ schoolId, teacherId, schoolDate: targetDate });
+            const targetSec = meta.sections.find((s) => String(s.sectionId) === String(sectionId)) ?? null;
             const holidays = dayData.calendarEvents.filter(
-                (ev) => ev.eventType === "HOLIDAY" || ev.eventType === "CLOSURE"
+                (ev) => (ev.eventType === "HOLIDAY" || ev.eventType === "CLOSURE") && (
+                    ev.scope === "SCHOOL_WIDE" ||
+                    (ev.scope === "TEACHER" && String(ev.teacherId) === String(teacherId)) ||
+                    (ev.scope === "SECTION" && String(ev.sectionId) === String(sectionId)) ||
+                    (ev.scope === "CLASS" && targetSec && String(ev.classId) === String(targetSec.classId))
+                )
             );
 
             return {

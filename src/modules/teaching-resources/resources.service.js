@@ -19,9 +19,6 @@ function canTeacherReadResource(item, teacherId) {
     if (item.ownership_type === "TEACHER_PRIVATE" || item.visibility === "PRIVATE") {
         return false;
     }
-    if (item.ownership_type === "TEACHER_SHARED") {
-        return true;
-    }
     return item.approval_status === "APPROVED";
 }
 
@@ -130,8 +127,17 @@ export const createResourcesService = ({
             const sub = await executeQuery(`SELECT id FROM subjects WHERE school_id = ? AND id = ? LIMIT 1`, [String(schoolId), String(payload.subjectId)], connection);
             if (sub.length === 0) throw new NotFoundError("Subject not found in school");
             if (payload.topicId) {
-                const top = await executeQuery(`SELECT id FROM curriculum_topics WHERE school_id = ? AND id = ? LIMIT 1`, [String(schoolId), String(payload.topicId)], connection);
-                if (top.length === 0) throw new NotFoundError("Topic not found in school");
+                const top = await executeQuery(
+                    `SELECT ct.id
+                     FROM curriculum_topics ct
+                     INNER JOIN curriculum_chapters cc ON cc.id = ct.chapter_id AND cc.school_id = ct.school_id
+                     INNER JOIN curriculum_units cu ON cu.id = cc.unit_id AND cu.school_id = cc.school_id
+                     WHERE ct.school_id = ? AND ct.id = ? AND cu.subject_id = ?
+                     LIMIT 1`,
+                    [String(schoolId), String(payload.topicId), String(payload.subjectId)],
+                    connection
+                );
+                if (top.length === 0) throw new UnprocessableEntityError("Topic not found or does not belong to the selected subject", "INVALID_TOPIC_SCOPE");
             }
             const contentData = { ...(payload.contentData || {}) };
             if (payload.externalUrl) contentData.url = payload.externalUrl;
@@ -239,16 +245,17 @@ export const createResourcesService = ({
             }
             const nextStatus = decision === "APPROVE" ? "APPROVED" : "REJECTED";
             await executeMutation(
-                `UPDATE resource_review_requests SET review_status = ?, reviewer_id = ?, feedback = ?, reviewed_at = CURRENT_TIMESTAMP(3) WHERE school_id = ? AND id = ?`,
+                `UPDATE resource_review_requests SET review_status = ?, reviewer_id = ?, feedback = ?, reviewed_at = UTC_TIMESTAMP(3) WHERE school_id = ? AND id = ?`,
                 [nextStatus, String(reviewerId), feedback, String(schoolId), String(reviewRequestId)],
                 connection
             );
             await executeMutation(
                 `UPDATE content_items
                  SET approval_status = ?,
+                     ownership_type = CASE WHEN ? = 'APPROVED' THEN 'TEACHER_SHARED' ELSE ownership_type END,
                      visibility = CASE WHEN ? = 'APPROVED' THEN 'SCHOOL' ELSE visibility END
                  WHERE school_id = ? AND id = ?`,
-                [nextStatus, nextStatus, String(schoolId), String(reqRow.content_item_id)],
+                [nextStatus, nextStatus, nextStatus, String(schoolId), String(reqRow.content_item_id)],
                 connection
             );
             return { reviewRequestId: String(reviewRequestId), contentItemId: String(reqRow.content_item_id), reviewStatus: nextStatus };
@@ -318,7 +325,13 @@ export const createResourcesService = ({
         const rows = await executeQuery(`SELECT owner_teacher_id FROM teacher_resource_collections WHERE school_id = ? AND id = ? LIMIT 1`, [String(schoolId), String(collectionId)]);
         if (rows.length === 0) throw new NotFoundError("Resource collection not found");
         if (String(rows[0].owner_teacher_id) !== String(teacherId)) throw new ForbiddenError("Collection does not belong to you", "NOT_RESOURCE_OWNER");
-        await executeMutation(`DELETE FROM teacher_resource_collection_items WHERE school_id = ? AND collection_id = ? AND (id = ? OR content_item_id = ?)`, [String(schoolId), String(collectionId), String(itemId), String(itemId)]);
+        const res = await executeMutation(
+            `DELETE FROM teacher_resource_collection_items WHERE school_id = ? AND collection_id = ? AND id = ?`,
+            [String(schoolId), String(collectionId), String(itemId)]
+        );
+        if (res.affectedRows === 0) {
+            throw new NotFoundError("Resource collection item not found");
+        }
         return { collectionId: String(collectionId), removed: true };
     },
 
@@ -328,11 +341,13 @@ export const createResourcesService = ({
              FROM teacher_resource_favorites f
              INNER JOIN content_items ci ON ci.id = f.content_item_id AND ci.school_id = f.school_id
              INNER JOIN subjects sub ON sub.id = ci.subject_id AND sub.school_id = ci.school_id
-             WHERE f.school_id = ? AND f.teacher_id = ?
+             WHERE f.school_id = ? AND f.teacher_id = ? AND ci.is_archived = 0
              ORDER BY f.created_at DESC`,
             [String(schoolId), String(teacherId)]
         );
-        return rows.map((r) => ({ ...repository.formatResourceDto(r), favoritedAt: new Date(r.favoritedAt).toISOString() }));
+        return rows
+            .filter((r) => canTeacherReadResource(r, teacherId))
+            .map((r) => ({ ...repository.formatResourceDto(r), favoritedAt: new Date(r.favoritedAt).toISOString() }));
     },
 
     async addFavorite({ schoolId, teacherId, contentItemId }) {
@@ -361,12 +376,15 @@ export const createResourcesService = ({
 
     async attachResourceToLessonDraft({ schoolId, teacherId, lessonId, payload, lockToken = null }) {
         // Validate read access & version ownership first, then delegate mutation to Teaching Studio!
-        await this.getResourceVersion({
+        const ver = await this.getResourceVersion({
             schoolId,
             teacherId,
             contentItemId: payload.contentItemId,
             versionId: payload.contentItemVersionId
         });
+        if (ver.versionStatus !== "PUBLISHED") {
+            throw new UnprocessableEntityError("Only PUBLISHED resource versions can be attached to a lesson draft", "RESOURCE_VERSION_NOT_PUBLISHED");
+        }
 
         return studio.attachResourceReference({
             schoolId,

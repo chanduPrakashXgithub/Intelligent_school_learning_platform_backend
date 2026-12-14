@@ -161,6 +161,28 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
         return hist.length > 0;
     },
 
+    async checkTeacherSubjectAccess(schoolId, teacherId, subjectId) {
+        const rows = await query(
+            `SELECT 1 AS ok
+             FROM teacher_subject_assignments tsa
+             WHERE tsa.school_id = ?
+               AND tsa.teacher_id = ?
+               AND tsa.subject_id = ?
+               AND tsa.is_active = 1
+             LIMIT 1`,
+            [String(schoolId), String(teacherId), String(subjectId)]
+        );
+        if (rows.length > 0) return true;
+        const hist = await query(
+            `SELECT 1 AS ok
+             FROM assessment_assignments aa
+             WHERE aa.school_id = ? AND aa.teacher_id = ? AND aa.subject_id = ?
+             LIMIT 1`,
+            [String(schoolId), String(teacherId), String(subjectId)]
+        );
+        return hist.length > 0;
+    },
+
     async findTopicInSchool(schoolId, topicId) {
         const rows = await query(
             `SELECT ct.id AS topicId, ct.title AS topicTitle,
@@ -174,6 +196,43 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
             [String(schoolId), String(topicId)]
         );
         return rows[0] ?? null;
+    },
+
+    async checkTeacherSubjectOrTopicAccess(schoolId, teacherId, subjectId, topicId) {
+        const tz = (await this.getSchoolContext(schoolId))?.timezone ?? "Asia/Kolkata";
+        const effectiveDate = getSchoolDate(tz);
+        const rows = await query(
+            `SELECT 1 AS ok
+             FROM teacher_subject_assignments tsa
+             INNER JOIN teacher_assignments ta
+                ON ta.school_id = tsa.school_id
+               AND ta.teacher_id = tsa.teacher_id
+               AND ta.section_id = tsa.section_id
+               AND ta.is_active = 1
+               AND (ta.start_date IS NULL OR ta.start_date <= ?)
+               AND (ta.end_date IS NULL OR ta.end_date >= ?)
+             WHERE tsa.school_id = ?
+               AND tsa.teacher_id = ?
+               AND tsa.subject_id = ?
+               AND tsa.is_active = 1
+               AND (tsa.start_date IS NULL OR tsa.start_date <= ?)
+               AND (tsa.end_date IS NULL OR tsa.end_date >= ?)
+             LIMIT 1`,
+            [effectiveDate, effectiveDate, String(schoolId), String(teacherId), String(subjectId), effectiveDate, effectiveDate]
+        );
+        if (rows.length > 0) return true;
+        const hist = await query(
+            `SELECT 1 AS ok
+             FROM assessment_assignments aa
+             INNER JOIN assessment_version_questions avq
+                ON avq.assessment_version_id = aa.assessment_version_id AND avq.school_id = aa.school_id
+             INNER JOIN assessment_question_versions aqv
+                ON aqv.id = avq.question_version_id AND aqv.school_id = avq.school_id
+             WHERE aa.school_id = ? AND aa.teacher_id = ? AND aqv.topic_id = ?
+             LIMIT 1`,
+            [String(schoolId), String(teacherId), String(topicId)]
+        );
+        return hist.length > 0;
     },
 
     async findAssignmentForTeacher(schoolId, teacherId, assignmentId) {
@@ -279,15 +338,15 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
 
         const submissionRows = await query(
             `SELECT ${selectSubGroup}
-                COUNT(DISTINCT CONCAT(aa.id, ':', at1.student_id)) AS submittedStudentsCount,
-                COUNT(DISTINCT CASE WHEN ares.result_status IN ('AUTO_GRADED', 'GRADED', 'RELEASED') THEN at1.id END) AS evaluatedAttemptCount,
-                SUM(CASE WHEN ares.result_status IN ('AUTO_GRADED', 'GRADED', 'RELEASED') THEN ares.marks_awarded ELSE 0 END) AS totalMarksAwarded,
-                SUM(CASE WHEN ares.result_status IN ('AUTO_GRADED', 'GRADED', 'RELEASED') THEN ares.total_marks ELSE 0 END) AS totalPossibleMarks
+                COUNT(DISTINCT CASE WHEN at1.attempt_status IN ('SUBMITTED', 'AUTO_GRADED', 'PENDING_MANUAL_GRADING', 'GRADED') THEN CONCAT(aa.id, ':', at1.student_id) END) AS submittedStudentsCount,
+                COUNT(DISTINCT CASE WHEN ares.result_status IN ('GRADED', 'RELEASED') THEN at1.id END) AS evaluatedAttemptCount,
+                SUM(CASE WHEN ares.result_status IN ('GRADED', 'RELEASED') THEN ares.marks_awarded ELSE 0 END) AS totalMarksAwarded,
+                SUM(CASE WHEN ares.result_status IN ('GRADED', 'RELEASED') THEN ares.total_marks ELSE 0 END) AS totalPossibleMarks
              FROM assessment_assignments aa
              LEFT JOIN assessment_attempts at1
                 ON at1.assignment_id = aa.id
                AND at1.school_id = aa.school_id
-               AND at1.attempt_status IN ('SUBMITTED', 'PENDING_MANUAL_GRADING', 'GRADED', 'RELEASED')
+               AND at1.attempt_status IN ('SUBMITTED', 'AUTO_GRADED', 'PENDING_MANUAL_GRADING', 'GRADED')
              LEFT JOIN assessment_results ares
                 ON ares.attempt_id = at1.id
                AND ares.school_id = at1.school_id
@@ -330,7 +389,7 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
                     SELECT 1 FROM classroom_sessions cs
                     WHERE cs.school_id = ls.school_id
                       AND cs.lesson_schedule_id = ls.id
-                      AND cs.session_status = 'ENDED'
+                      AND cs.session_status = 'COMPLETED'
                 ) THEN 1 ELSE 0 END) AS deliveredCount
              FROM lesson_schedules ls
              WHERE ${where.join(" AND ")}`,
@@ -346,7 +405,7 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
         const where = [
             "cs.school_id = ?",
             "cs.teacher_id = ?",
-            "cs.session_status IN ('LIVE', 'ENDED')"
+            "cs.session_status IN ('LIVE', 'RECONNECTING', 'COMPLETED')"
         ];
         const params = [String(schoolId), String(teacherId)];
 
@@ -457,10 +516,10 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
         const scoreRows = await query(
             `SELECT
                 at1.student_id AS studentId,
-                COUNT(DISTINCT CASE WHEN at1.attempt_status IN ('SUBMITTED', 'PENDING_MANUAL_GRADING', 'GRADED', 'RELEASED') THEN aa.id END) AS submittedCount,
-                COUNT(DISTINCT CASE WHEN ares.result_status IN ('AUTO_GRADED', 'GRADED', 'RELEASED') THEN at1.id END) AS evaluatedAttempts,
-                SUM(CASE WHEN ares.result_status IN ('AUTO_GRADED', 'GRADED', 'RELEASED') THEN ares.marks_awarded ELSE 0 END) AS marksAwarded,
-                SUM(CASE WHEN ares.result_status IN ('AUTO_GRADED', 'GRADED', 'RELEASED') THEN ares.total_marks ELSE 0 END) AS totalMarks
+                COUNT(DISTINCT CASE WHEN at1.attempt_status IN ('SUBMITTED', 'AUTO_GRADED', 'PENDING_MANUAL_GRADING', 'GRADED') THEN aa.id END) AS submittedCount,
+                COUNT(DISTINCT CASE WHEN ares.result_status IN ('GRADED', 'RELEASED') THEN at1.id END) AS evaluatedAttempts,
+                SUM(CASE WHEN ares.result_status IN ('GRADED', 'RELEASED') THEN ares.marks_awarded ELSE 0 END) AS marksAwarded,
+                SUM(CASE WHEN ares.result_status IN ('GRADED', 'RELEASED') THEN ares.total_marks ELSE 0 END) AS totalMarks
              FROM assessment_assignments aa
              INNER JOIN assessment_attempts at1
                 ON at1.assignment_id = aa.id AND at1.school_id = aa.school_id
@@ -473,6 +532,18 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
         );
         const scoreMap = new Map(scoreRows.map((r) => [String(r.studentId), r]));
 
+        const partWhere = [
+            "cs.school_id = ?",
+            "cs.teacher_id = ?",
+            "cs.section_id = ?",
+            "cs.session_status IN ('LIVE', 'RECONNECTING', 'COMPLETED')",
+            `csp.user_id IN (${studentIds.map(() => "?").join(", ")})`
+        ];
+        const partParams = [String(schoolId), String(teacherId), String(sectionId), ...studentIds];
+        if (startUtc && endUtc) {
+            partWhere.push("COALESCE(cs.actual_started_at, cs.created_at) BETWEEN ? AND ?");
+            partParams.push(startUtc, endUtc);
+        }
         const partRows = await query(
             `SELECT
                 csp.user_id AS studentId,
@@ -482,16 +553,13 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
              INNER JOIN classroom_activity_instances cai
                 ON cai.session_id = cs.id AND cai.school_id = cs.school_id
              INNER JOIN classroom_session_participants csp
-                ON csp.session_id = cs.id AND csp.school_id = cs.school_id
+                ON csp.session_id = cs.id AND csp.school_id = csp.school_id
                AND csp.participant_role = 'STUDENT' AND csp.participant_status IN ('JOINED', 'LEFT')
              LEFT JOIN classroom_activity_responses car
                 ON car.activity_instance_id = cai.id AND car.school_id = cai.school_id AND car.student_id = csp.user_id
-             WHERE cs.school_id = ?
-               AND cs.teacher_id = ?
-               AND cs.section_id = ?
-               AND csp.user_id IN (${studentIds.map(() => "?").join(", ")})
+             WHERE ${partWhere.join(" AND ")}
              GROUP BY csp.user_id`,
-            [String(schoolId), String(teacherId), String(sectionId), ...studentIds]
+            partParams
         );
         const partMap = new Map(partRows.map((r) => [String(r.studentId), r]));
 
@@ -513,7 +581,7 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
             "aa.school_id = ?",
             "aa.teacher_id = ?",
             "aa.assignment_status <> 'CANCELLED'",
-            "ares.result_status IN ('AUTO_GRADED', 'GRADED', 'RELEASED')",
+            "ares.result_status IN ('GRADED', 'RELEASED')",
             "aqv.topic_id IS NOT NULL"
         ];
         const params = [String(schoolId), String(teacherId)];
@@ -601,7 +669,7 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
             "aa.school_id = ?",
             "aa.teacher_id = ?",
             "aa.assignment_status <> 'CANCELLED'",
-            "ares.result_status IN ('AUTO_GRADED', 'GRADED', 'RELEASED')",
+            "ares.result_status IN ('GRADED', 'RELEASED')",
             "aqv.topic_id = ?"
         ];
         const params = [String(schoolId), String(teacherId), String(topicId)];
@@ -759,14 +827,14 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
                      FROM student_enrollments se
                      WHERE se.school_id = aa.school_id AND se.section_id = aa.section_id AND se.academic_year_id = aa.academic_year_id AND se.status = 'ACTIVE')
                 ) AS eligibleCount,
-                COUNT(DISTINCT CASE WHEN at1.attempt_status IN ('SUBMITTED','PENDING_MANUAL_GRADING','GRADED','RELEASED') THEN at1.student_id END) AS submittedCount,
-                COUNT(DISTINCT CASE WHEN ares.result_status IN ('AUTO_GRADED','GRADED','RELEASED') THEN at1.id END) AS evaluatedCount,
-                SUM(CASE WHEN ares.result_status IN ('AUTO_GRADED','GRADED','RELEASED') THEN ares.marks_awarded ELSE 0 END) AS awardedSum,
-                SUM(CASE WHEN ares.result_status IN ('AUTO_GRADED','GRADED','RELEASED') THEN ares.total_marks ELSE 0 END) AS possibleSum,
-                SUM(CASE WHEN ares.percentage >= 90 THEN 1 ELSE 0 END) AS band90Plus,
-                SUM(CASE WHEN ares.percentage >= 75 AND ares.percentage < 90 THEN 1 ELSE 0 END) AS band75To89,
-                SUM(CASE WHEN ares.percentage >= 50 AND ares.percentage < 75 THEN 1 ELSE 0 END) AS band50To74,
-                SUM(CASE WHEN ares.percentage < 50 THEN 1 ELSE 0 END) AS bandBelow50
+                COUNT(DISTINCT CASE WHEN at1.attempt_status IN ('SUBMITTED','AUTO_GRADED','PENDING_MANUAL_GRADING','GRADED') THEN at1.student_id END) AS submittedCount,
+                COUNT(DISTINCT CASE WHEN ares.result_status IN ('GRADED','RELEASED') THEN at1.id END) AS evaluatedCount,
+                SUM(CASE WHEN ares.result_status IN ('GRADED','RELEASED') THEN ares.marks_awarded ELSE 0 END) AS awardedSum,
+                SUM(CASE WHEN ares.result_status IN ('GRADED','RELEASED') THEN ares.total_marks ELSE 0 END) AS possibleSum,
+                SUM(CASE WHEN ares.result_status IN ('GRADED','RELEASED') AND ares.percentage >= 90 THEN 1 ELSE 0 END) AS band90Plus,
+                SUM(CASE WHEN ares.result_status IN ('GRADED','RELEASED') AND ares.percentage >= 75 AND ares.percentage < 90 THEN 1 ELSE 0 END) AS band75To89,
+                SUM(CASE WHEN ares.result_status IN ('GRADED','RELEASED') AND ares.percentage >= 50 AND ares.percentage < 75 THEN 1 ELSE 0 END) AS band50To74,
+                SUM(CASE WHEN ares.result_status IN ('GRADED','RELEASED') AND ares.percentage < 50 THEN 1 ELSE 0 END) AS bandBelow50
              FROM assessment_assignments aa
              INNER JOIN assessment_versions av ON av.id = aa.assessment_version_id AND av.school_id = aa.school_id
              INNER JOIN classes c ON c.id = aa.class_id AND c.school_id = aa.school_id
@@ -784,7 +852,12 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
         return { rows, total: Number(countRows[0]?.total ?? 0) };
     },
 
-    async getAssignmentQuestionBreakdown({ schoolId, assignmentId }) {
+    async getAssignmentQuestionBreakdown({ schoolId, assignmentId, startUtc = null, endUtc = null }) {
+        const attemptDateFilter = startUtc && endUtc ? "AND COALESCE(at1.submitted_at, at1.created_at) BETWEEN ? AND ?" : "";
+        const params = [String(schoolId), String(assignmentId)];
+        if (startUtc && endUtc) {
+            params.unshift(startUtc, endUtc);
+        }
         const rows = await query(
             `SELECT
                 avq.question_version_id AS questionVersionId,
@@ -793,8 +866,8 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
                 aqv.topic_id AS topicId,
                 ct.title AS topicTitle,
                 COALESCE(avq.marks_override, aqv.marks, 0) AS maxMarks,
-                COUNT(DISTINCT CASE WHEN ares.result_status IN ('AUTO_GRADED','GRADED','RELEASED') THEN ar.id END) AS evaluatedResponses,
-                SUM(CASE WHEN ares.result_status IN ('AUTO_GRADED','GRADED','RELEASED') THEN COALESCE(ar.final_score, ar.manual_score, ar.auto_score, 0) ELSE 0 END) AS awardedSum
+                COUNT(DISTINCT CASE WHEN ares.result_status IN ('GRADED','RELEASED') THEN ar.id END) AS evaluatedResponses,
+                SUM(CASE WHEN ares.result_status IN ('GRADED','RELEASED') THEN COALESCE(ar.final_score, ar.manual_score, ar.auto_score, 0) ELSE 0 END) AS awardedSum
              FROM assessment_assignments aa
              INNER JOIN assessment_version_questions avq
                 ON avq.assessment_version_id = aa.assessment_version_id AND avq.school_id = aa.school_id
@@ -804,7 +877,8 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
                 ON ct.id = aqv.topic_id AND ct.school_id = aqv.school_id
              LEFT JOIN assessment_attempts at1
                 ON at1.assignment_id = aa.id AND at1.school_id = aa.school_id
-               AND at1.attempt_status IN ('GRADED', 'RELEASED', 'SUBMITTED', 'PENDING_MANUAL_GRADING')
+               AND at1.attempt_status IN ('AUTO_GRADED', 'GRADED', 'SUBMITTED', 'PENDING_MANUAL_GRADING')
+               ${attemptDateFilter}
              LEFT JOIN assessment_results ares
                 ON ares.attempt_id = at1.id AND ares.school_id = at1.school_id
              LEFT JOIN assessment_responses ar
@@ -812,7 +886,7 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
              WHERE aa.school_id = ? AND aa.id = ?
              GROUP BY avq.question_version_id, avq.sort_order, aqv.question_type, aqv.topic_id, ct.title, avq.marks_override, aqv.marks
              ORDER BY avq.sort_order ASC`,
-            [String(schoolId), String(assignmentId)]
+            params
         );
         return rows.map((r) => ({
             questionVersionId: String(r.questionVersionId),
@@ -831,7 +905,7 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
             "aa.school_id = ?",
             "aa.teacher_id = ?",
             "aa.assignment_status <> 'CANCELLED'",
-            "ares.result_status IN ('AUTO_GRADED', 'GRADED', 'RELEASED')"
+            "ares.result_status IN ('GRADED', 'RELEASED')"
         ];
         const params = [String(schoolId), String(teacherId)];
         if (filters.classId) {
@@ -917,10 +991,10 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
         return query(
             `SELECT
                 ${bucketExpr} AS periodBucket,
-                COUNT(DISTINCT CASE WHEN ares.result_status IN ('AUTO_GRADED','GRADED','RELEASED') THEN at1.id END) AS evaluatedAttempts,
-                COUNT(DISTINCT CASE WHEN at1.attempt_status IN ('SUBMITTED','PENDING_MANUAL_GRADING','GRADED','RELEASED') THEN CONCAT(aa.id, ':', at1.student_id) END) AS submittedCount,
-                SUM(CASE WHEN ares.result_status IN ('AUTO_GRADED','GRADED','RELEASED') THEN ares.marks_awarded ELSE 0 END) AS awardedSum,
-                SUM(CASE WHEN ares.result_status IN ('AUTO_GRADED','GRADED','RELEASED') THEN ares.total_marks ELSE 0 END) AS possibleSum
+                COUNT(DISTINCT CASE WHEN ares.result_status IN ('GRADED','RELEASED') THEN at1.id END) AS evaluatedAttempts,
+                COUNT(DISTINCT CASE WHEN at1.attempt_status IN ('SUBMITTED','AUTO_GRADED','PENDING_MANUAL_GRADING','GRADED') THEN CONCAT(aa.id, ':', at1.student_id) END) AS submittedCount,
+                SUM(CASE WHEN ares.result_status IN ('GRADED','RELEASED') THEN ares.marks_awarded ELSE 0 END) AS awardedSum,
+                SUM(CASE WHEN ares.result_status IN ('GRADED','RELEASED') THEN ares.total_marks ELSE 0 END) AS possibleSum
              FROM assessment_assignments aa
              LEFT JOIN assessment_attempts at1
                 ON at1.assignment_id = aa.id AND at1.school_id = aa.school_id AND at1.attempt_status <> 'VOIDED'
@@ -935,7 +1009,7 @@ export const createAnalyticsRepository = (query = executeQuery, mutate = execute
 
     async getDataSourceFreshness(schoolId, teacherId) {
         const [assRows, sessRows, studioRows, schRows] = await Promise.all([
-            query(`SELECT COUNT(*) AS cnt, MAX(updated_at) AS latestAt FROM assessment_attempts at1 INNER JOIN assessment_assignments aa ON aa.id = at1.assignment_id AND aa.school_id = at1.school_id WHERE aa.school_id = ? AND aa.teacher_id = ?`, [String(schoolId), String(teacherId)]),
+            query(`SELECT COUNT(*) AS cnt, MAX(at1.updated_at) AS latestAt FROM assessment_attempts at1 INNER JOIN assessment_assignments aa ON aa.id = at1.assignment_id AND aa.school_id = at1.school_id WHERE aa.school_id = ? AND aa.teacher_id = ?`, [String(schoolId), String(teacherId)]),
             query(`SELECT COUNT(*) AS cnt, MAX(updated_at) AS latestAt FROM classroom_sessions WHERE school_id = ? AND teacher_id = ?`, [String(schoolId), String(teacherId)]),
             query(`SELECT COUNT(*) AS cnt, MAX(updated_at) AS latestAt FROM lessons WHERE school_id = ? AND created_by = ? AND status = 'ACTIVE'`, [String(schoolId), String(teacherId)]),
             query(`SELECT COUNT(*) AS cnt, MAX(updated_at) AS latestAt FROM lesson_schedules WHERE school_id = ? AND teacher_id = ? AND schedule_status <> 'CANCELLED'`, [String(schoolId), String(teacherId)])

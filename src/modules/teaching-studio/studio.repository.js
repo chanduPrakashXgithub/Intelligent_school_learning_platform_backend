@@ -20,6 +20,7 @@ export const createStudioRepository = (query = executeQuery, mutate = executeMut
                 sec.name AS sectionName,
                 c.id AS classId,
                 c.name AS className,
+                c.display_order AS displayOrder,
                 ay.id AS academicYearId,
                 ay.name AS academicYearName
              FROM teacher_assignments ta
@@ -145,14 +146,15 @@ export const createStudioRepository = (query = executeQuery, mutate = executeMut
         return { ...rows[0], objectives };
     },
 
-    async searchContentLibrary({ schoolId, subjectId = null, topicId = null, resourceType = null, search = null, page = 1, limit = 20 }) {
+    async searchContentLibrary({ schoolId, teacherId = null, subjectId = null, topicId = null, resourceType = null, search = null, page = 1, limit = 20 }) {
         const where = [
             "ci.school_id = ?",
             "ci.is_archived = 0",
             "ci.approval_status = 'APPROVED'",
-            "ci.current_published_version_id IS NOT NULL"
+            "ci.current_published_version_id IS NOT NULL",
+            "(ci.visibility != 'PRIVATE' OR ci.owner_teacher_id = ?)"
         ];
-        const params = [String(schoolId)];
+        const params = [String(schoolId), teacherId ? String(teacherId) : "0"];
         if (subjectId) {
             where.push("ci.subject_id = ?");
             params.push(String(subjectId));
@@ -210,7 +212,9 @@ export const createStudioRepository = (query = executeQuery, mutate = executeMut
                 civ.published_at AS publishedAt,
                 ci.title,
                 ci.resource_type AS resourceType,
-                ci.approval_status AS approvalStatus
+                ci.approval_status AS approvalStatus,
+                ci.visibility,
+                ci.owner_teacher_id AS ownerTeacherId
              FROM content_item_versions civ
              INNER JOIN content_items ci ON ci.id = civ.content_item_id AND ci.school_id = civ.school_id
              WHERE civ.school_id = ? AND civ.content_item_id = ? AND civ.id = ?

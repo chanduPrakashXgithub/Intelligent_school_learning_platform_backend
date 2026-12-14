@@ -21,7 +21,9 @@ export function createMediaRouter(controller = mediaController, middlewareOverri
     const auth = middlewareOverrides.authenticate ?? authenticate;
     const tenant = middlewareOverrides.tenantContext ?? tenantContext;
     const authorizeUploader = middlewareOverrides.authorizeUploader ?? authorizeRole(USER_ROLES.TEACHER, USER_ROLES.CONTENT_ADMIN);
+    const authorizeReader = middlewareOverrides.authorizeReader ?? authorizeRole(USER_ROLES.TEACHER, USER_ROLES.CONTENT_ADMIN, USER_ROLES.ADMIN);
     const guard = [auth, tenant, authorizeUploader];
+    const readerGuard = [auth, tenant, authorizeReader];
 
     const uploadLimiter = createRateLimiter({
         windowMs: 60_000,
@@ -54,7 +56,7 @@ export function createMediaRouter(controller = mediaController, middlewareOverri
 
     router.get(
         "/media/:mediaAssetId",
-        ...guard,
+        ...readerGuard,
         validate(mediaIdParamSchema),
         controller.getMediaStatus
     );

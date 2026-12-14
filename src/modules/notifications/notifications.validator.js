@@ -7,11 +7,18 @@ const emptyQuery = z.object({}).strict();
 
 export const NOTIFICATION_CATEGORIES = ["TIMETABLE", "ASSESSMENT", "CLASSROOM", "COMMUNICATION", "SYSTEM", "RESOURCE"];
 
+export const emptyQuerySchema = z.object({
+    body: emptyBody,
+    params: emptyParams,
+    query: emptyQuery
+});
+
 export const listNotificationsSchema = z.object({
     body: emptyBody,
     params: emptyParams,
     query: z.object({
         status: z.enum(["ALL", "UNREAD", "READ"]).default("ALL"),
+        unreadOnly: z.enum(["true", "false"]).optional(),
         category: z.enum(["ALL", ...NOTIFICATION_CATEGORIES]).default("ALL"),
         page: z.coerce.number().int().min(1).max(10000).default(1),
         limit: z.coerce.number().int().min(1).max(50).default(20)

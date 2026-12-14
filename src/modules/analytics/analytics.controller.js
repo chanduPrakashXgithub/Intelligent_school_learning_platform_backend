@@ -78,7 +78,8 @@ export const createAnalyticsController = (service = analyticsService) => ({
         return ApiResponse.success(res, await service.getAssignmentDrilldown({
             schoolId: req.context.schoolId,
             teacherId: req.user.teacherId,
-            assignmentId: req.validated.params.assignmentId
+            assignmentId: req.validated.params.assignmentId,
+            query: req.validated.query
         }));
     },
 

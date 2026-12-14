@@ -440,6 +440,27 @@ export const createCommunicationRepository = (query = executeQuery, mutate = exe
         );
     },
 
+    async deactivateRemovedClassParticipants({ schoolId, conversationId, activeStudentIds = [] }, executor) {
+        if (!activeStudentIds || activeStudentIds.length === 0) {
+            await mutate(
+                `UPDATE communication_participants
+                 SET status = 'LEFT', left_at = UTC_TIMESTAMP(3)
+                 WHERE school_id = ? AND conversation_id = ? AND participant_role = 'STUDENT' AND status = 'ACTIVE'`,
+                [String(schoolId), String(conversationId)],
+                executor
+            );
+            return;
+        }
+        await mutate(
+            `UPDATE communication_participants
+             SET status = 'LEFT', left_at = UTC_TIMESTAMP(3)
+             WHERE school_id = ? AND conversation_id = ? AND participant_role = 'STUDENT' AND status = 'ACTIVE'
+               AND user_id NOT IN (${activeStudentIds.map(() => "?").join(", ")})`,
+            [String(schoolId), String(conversationId), ...activeStudentIds.map(String)],
+            executor
+        );
+    },
+
     async verifyParticipantMembership({ schoolId, conversationId, userId }, executor = null) {
         const rows = await query(
             `SELECT

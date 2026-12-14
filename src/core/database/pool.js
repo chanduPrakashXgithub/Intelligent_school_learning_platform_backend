@@ -24,6 +24,11 @@ export const pool = mysql.createPool({
     connectTimeout: 10000
 });
 
+// Ensure MySQL CURRENT_TIMESTAMP() / NOW() operate in UTC matching timezone: "Z".
+pool.pool.on("connection", (connection) => {
+    connection.query("SET time_zone = '+00:00'");
+});
+
 // Verify that MySQL is reachable.
 export const checkDatabaseConnection = async () => {
 

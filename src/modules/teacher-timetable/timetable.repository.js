@@ -133,7 +133,11 @@ export const createTeacherTimetableRepository = (query = executeQuery) => ({
         entryIds = [],
         teacherId = null,
         fromDate,
-        toDate
+        toDate,
+        classId = null,
+        sectionId = null,
+        subjectId = null,
+        academicYearId = null
     }) {
         if (entryIds.length === 0 && !teacherId) {
             return [];
@@ -153,6 +157,25 @@ export const createTeacherTimetableRepository = (query = executeQuery) => ({
             scopeClause = " AND (te.teacher_id = ? OR tex.substitute_teacher_id = ?)";
             params.push(String(teacherId), String(teacherId));
         }
+
+        const extraFilters = [];
+        if (classId) {
+            extraFilters.push("c.id = ?");
+            params.push(String(classId));
+        }
+        if (sectionId) {
+            extraFilters.push("te.section_id = ?");
+            params.push(String(sectionId));
+        }
+        if (subjectId) {
+            extraFilters.push("te.subject_id = ?");
+            params.push(String(subjectId));
+        }
+        if (academicYearId) {
+            extraFilters.push("te.academic_year_id = ?");
+            params.push(String(academicYearId));
+        }
+        const extraSql = extraFilters.length > 0 ? ` AND ${extraFilters.join(" AND ")}` : "";
 
         return query(
             `SELECT
@@ -179,6 +202,7 @@ export const createTeacherTimetableRepository = (query = executeQuery) => ({
              WHERE tex.school_id = ?
                AND tex.exception_date BETWEEN ? AND ?
                ${scopeClause}
+               ${extraSql}
              ORDER BY tex.exception_date ASC, tex.id ASC`,
             params
         );
@@ -215,8 +239,15 @@ export const createTeacherTimetableRepository = (query = executeQuery) => ({
             params.push(String(classId));
         }
         if (sectionId) {
-            extra.push("(ce.section_id IS NULL OR ce.section_id = ?)");
-            params.push(String(sectionId));
+            extra.push(`(
+                ce.scope IN ('SCHOOL_WIDE', 'TEACHER')
+                OR ce.section_id = ?
+                OR (ce.scope = 'CLASS' AND ce.class_id = (
+                    SELECT s_flt.class_id FROM sections s_flt
+                    WHERE s_flt.school_id = ce.school_id AND s_flt.id = ? LIMIT 1
+                ))
+            )`);
+            params.push(String(sectionId), String(sectionId));
         }
         if (academicYearId) {
             extra.push("ce.academic_year_id = ?");
@@ -311,6 +342,7 @@ export const createTeacherTimetableRepository = (query = executeQuery) => ({
                 sec.name AS sectionName,
                 c.id AS classId,
                 c.name AS className,
+                c.display_order AS displayOrder,
                 ay.id AS academicYearId,
                 ay.name AS academicYearName
              FROM teacher_assignments ta
@@ -332,12 +364,21 @@ export const createTeacherTimetableRepository = (query = executeQuery) => ({
                 sub.name AS subjectName,
                 sub.code AS subjectCode
              FROM teacher_subject_assignments tsa
+             INNER JOIN teacher_assignments ta
+                ON ta.school_id = tsa.school_id
+               AND ta.teacher_id = tsa.teacher_id
+               AND ta.section_id = tsa.section_id
+               AND ta.is_active = 1
+               AND (ta.start_date IS NULL OR ta.start_date <= ?)
+               AND (ta.end_date IS NULL OR ta.end_date >= ?)
              INNER JOIN subjects sub ON sub.id = tsa.subject_id AND sub.school_id = tsa.school_id
              WHERE tsa.school_id = ?
                AND tsa.teacher_id = ?
                AND tsa.is_active = 1
+               AND (tsa.start_date IS NULL OR tsa.start_date <= ?)
+               AND (tsa.end_date IS NULL OR tsa.end_date >= ?)
              ORDER BY sub.name ASC`,
-            [String(schoolId), String(teacherId)]
+            [schoolDate, schoolDate, String(schoolId), String(teacherId), schoolDate, schoolDate]
         );
 
         return { sections, subjects };

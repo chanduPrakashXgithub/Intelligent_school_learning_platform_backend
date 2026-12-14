@@ -231,6 +231,7 @@ export const createLiveClassroomRepository = (query = executeQuery, mutate = exe
              FROM classroom_sessions
              WHERE school_id = ?
                AND teacher_id = ?
+               AND session_status <> 'CANCELLED'
                AND COALESCE(scheduled_start_at, actual_started_at, created_at) BETWEEN ? AND ?`,
             [String(schoolId), String(teacherId), toMysqlDatetime3(startUtcIso), toMysqlDatetime3(endUtcIso)]
         );

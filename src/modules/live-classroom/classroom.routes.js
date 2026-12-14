@@ -4,10 +4,13 @@ import { authenticate } from "../../middlewares/authenticate.middleware.js";
 import { tenantContext } from "../../middlewares/tenant-context.middleware.js";
 import { authorizeRole } from "../../middlewares/authorize.middleware.js";
 import { validate } from "../../middlewares/validate.middleware.js";
+import { createRateLimiter } from "../../middlewares/rate-limit.middleware.js";
 import { USER_ROLES } from "../../config/constants.js";
+import { env } from "../../config/env.js";
 
 import {
     createSessionSchema,
+    updateSessionSchema,
     listSessionsSchema,
     sessionIdParamSchema,
     sessionCommandRevisionSchema,
@@ -31,9 +34,16 @@ export function createLiveClassroomRouter(controller = liveClassroomController, 
     const auth = middlewareOverrides.authenticate ?? authenticate;
     const tenant = middlewareOverrides.tenantContext ?? tenantContext;
     const authorizeTeacher = middlewareOverrides.authorizeTeacher ?? authorizeRole(USER_ROLES.TEACHER);
+    const authorizeStudent = middlewareOverrides.authorizeStudent ?? authorizeRole(USER_ROLES.STUDENT);
     const authorizeTeacherOrStudent = middlewareOverrides.authorizeAny ?? authorizeRole(USER_ROLES.TEACHER, USER_ROLES.STUDENT);
+    const interactRateLimiter = middlewareOverrides.interactRateLimiter ?? createRateLimiter({
+        windowMs: 60_000,
+        maxRequests: env.NODE_ENV === "production" ? 60 : 500,
+        keyPrefix: "classroom-interact"
+    });
 
     const teacherGuard = [auth, tenant, authorizeTeacher];
+    const studentGuard = [auth, tenant, authorizeStudent];
     const participantGuard = [auth, tenant, authorizeTeacherOrStudent];
 
     // Reconciled routes supporting both /teacher/live-classroom/* and /live-classroom/* and /student/live-classroom/*
@@ -49,6 +59,8 @@ export function createLiveClassroomRouter(controller = liveClassroomController, 
     router.get("/live-classroom/sessions", ...participantGuard, validate(listSessionsSchema), controller.listSessions);
     router.post("/live-classroom/sessions", ...teacherGuard, validate(createSessionSchema), controller.createSession);
     router.get("/live-classroom/sessions/:sessionId", ...participantGuard, validate(sessionIdParamSchema), controller.getSessionDetails);
+    router.patch("/live-classroom/sessions/:sessionId", ...teacherGuard, validate(updateSessionSchema), controller.updateSession);
+    router.get("/live-classroom/sessions/:sessionId/history", ...participantGuard, validate(sessionIdParamSchema), controller.getSessionHistory);
 
     router.post("/live-classroom/sessions/:sessionId/open", ...teacherGuard, validate(sessionCommandRevisionSchema), controller.openLobby);
     router.post("/live-classroom/sessions/:sessionId/open-lobby", ...teacherGuard, validate(sessionCommandRevisionSchema), controller.openLobby);
@@ -75,19 +87,19 @@ export function createLiveClassroomRouter(controller = liveClassroomController, 
 
     router.get("/live-classroom/sessions/:sessionId/activities", ...participantGuard, validate(sessionIdParamSchema), controller.listActivities);
     router.post("/live-classroom/sessions/:sessionId/activities/:blockId/start", ...teacherGuard, validate(startActivitySchema), controller.startActivity);
-    router.post("/live-classroom/sessions/:sessionId/activities/:activityId/responses", ...participantGuard, validate(submitActivityResponseSchema), controller.submitActivityResponse);
+    router.post("/live-classroom/sessions/:sessionId/activities/:activityId/responses", ...studentGuard, interactRateLimiter, validate(submitActivityResponseSchema), controller.submitActivityResponse);
     router.post("/live-classroom/sessions/:sessionId/activities/:activityId/close", ...teacherGuard, validate(activityParamSchema), controller.closeActivity);
     router.get("/live-classroom/sessions/:sessionId/activities/:activityId/results", ...participantGuard, validate(activityParamSchema), controller.getActivityResults);
 
     router.get("/live-classroom/sessions/:sessionId/questions", ...participantGuard, validate(sessionIdParamSchema), controller.listQuestions);
-    router.post("/live-classroom/sessions/:sessionId/questions", ...participantGuard, validate(createQuestionSchema), controller.submitQuestion);
+    router.post("/live-classroom/sessions/:sessionId/questions", ...participantGuard, interactRateLimiter, validate(createQuestionSchema), controller.submitQuestion);
     router.post("/live-classroom/sessions/:sessionId/questions/:questionId/review", ...teacherGuard, validate(questionStatusUpdateSchema), controller.questionAction("review"));
     router.post("/live-classroom/sessions/:sessionId/questions/:questionId/answer", ...teacherGuard, validate(questionStatusUpdateSchema), controller.questionAction("answer"));
     router.post("/live-classroom/sessions/:sessionId/questions/:questionId/resolve", ...teacherGuard, validate(questionStatusUpdateSchema), controller.questionAction("resolve"));
     router.post("/live-classroom/sessions/:sessionId/questions/:questionId/dismiss", ...teacherGuard, validate(questionStatusUpdateSchema), controller.questionAction("dismiss"));
 
     router.get("/live-classroom/sessions/:sessionId/messages", ...participantGuard, validate(chatMessagesQuerySchema), controller.listChatMessages);
-    router.post("/live-classroom/sessions/:sessionId/messages", ...participantGuard, validate(sendChatMessageSchema), controller.sendChatMessage);
+    router.post("/live-classroom/sessions/:sessionId/messages", ...participantGuard, interactRateLimiter, validate(sendChatMessageSchema), controller.sendChatMessage);
     router.post("/live-classroom/sessions/:sessionId/messages/:messageId/remove", ...teacherGuard, validate(chatMessageParamSchema), controller.removeChatMessage);
 
     router.get("/live-classroom/sessions/:sessionId/summary", ...participantGuard, validate(sessionIdParamSchema), controller.getSessionSummary);

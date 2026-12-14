@@ -1,4 +1,5 @@
 import { ApiResponse } from "../../core/http/response.js";
+import { ValidationError } from "../../core/errors/validation.error.js";
 import { mediaService } from "./media.service.js";
 
 export const createMediaController = (service = mediaService) => ({
@@ -13,10 +14,12 @@ export const createMediaController = (service = mediaService) => ({
     },
 
     async receivePutUpload(req, res) {
-        const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || "");
+        if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+            throw new ValidationError("Signed upload requires a raw binary payload matching the declared Content-Type");
+        }
         const data = await service.receiveSignedPutUpload({
             token: req.params.token,
-            buffer
+            buffer: req.body
         });
         return ApiResponse.success(res, data);
     },

@@ -13,6 +13,7 @@ import { ConflictError } from "../../core/errors/conflict.error.js";
 import { ForbiddenError } from "../../core/errors/forbidden.error.js";
 import { NotFoundError } from "../../core/errors/not-found.error.js";
 import { UnprocessableEntityError } from "../../core/errors/unprocessable-entity.error.js";
+import { ValidationError } from "../../core/errors/validation.error.js";
 
 function sanitizePlainText(value) {
     if (value === null) return null;
@@ -93,7 +94,7 @@ export const createTeacherProfileService = ({
                 });
                 avatar = {
                     mediaAssetId: String(profileRow.profileMediaAssetId),
-                    downloadUrl: signed.downloadUrl,
+                    downloadUrl: signed.url ?? signed.downloadUrl,
                     mimeType: signed.mimeType,
                     expiresInSeconds: signed.expiresInSeconds
                 };
@@ -140,15 +141,21 @@ export const createTeacherProfileService = ({
             ? sanitizePlainText(payload.qualifications)
             : undefined;
 
+        if (typeof payload.professionalBiography === "string" && payload.professionalBiography.trim().length > 0 && !bio) {
+            throw new ValidationError("professionalBiography must contain readable plain text");
+        }
+        if (typeof payload.qualifications === "string" && payload.qualifications.trim().length > 0 && !qual) {
+            throw new ValidationError("qualifications must contain readable plain text");
+        }
+
         await withTransaction(async (connection) => {
             const current = await repository.getTeacherProfileRow(schoolId, userId, connection, { forUpdate: true });
             const currentVersion = Number(current?.version ?? 1);
             if (payload.expectedVersion !== undefined && Number(payload.expectedVersion) !== currentVersion) {
                 throw new ConflictError(
                     "Profile was modified concurrently; refresh before saving",
-                    null,
-                    "PROFILE_VERSION_CONFLICT",
-                    { currentVersion }
+                    { currentVersion },
+                    "PROFILE_VERSION_CONFLICT"
                 );
             }
 
@@ -264,7 +271,7 @@ export const createTeacherProfileService = ({
             mediaAssetId: String(mediaAssetId),
             processingStatus: completedAsset.processingStatus || "READY",
             scanStatus: completedAsset.scanStatus || "CLEAN",
-            downloadUrl: signed.downloadUrl,
+            downloadUrl: signed.url ?? signed.downloadUrl,
             mimeType: signed.mimeType,
             expiresInSeconds: signed.expiresInSeconds
         };

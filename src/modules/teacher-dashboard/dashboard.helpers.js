@@ -140,9 +140,10 @@ export const normalizeDraftTasks = (drafts) => {
         .filter((draft) => draft && (draft.id != null || draft.publicId != null) && draft.title)
         .map((draft) => {
             const id = String(draft.publicId ?? draft.id);
-            const defaultPath = `/teacher/studio/lessons/${encodeURIComponent(id)}`;
-            const actionPath = isSafeInternalActionPath(defaultPath)
-                ? defaultPath
+            const fallbackPath = `/teacher/studio/lessons/${encodeURIComponent(String(draft.id ?? id))}`;
+            const rawPath = draft.actionPath ?? fallbackPath;
+            const actionPath = isSafeInternalActionPath(rawPath)
+                ? rawPath
                 : "/teacher/studio/create";
 
             return {

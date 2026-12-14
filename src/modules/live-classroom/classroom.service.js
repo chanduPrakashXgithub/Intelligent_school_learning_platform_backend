@@ -110,7 +110,14 @@ export const createLiveClassroomService = ({
         return session;
     };
 
-    const assertSessionParticipantOrHost = async (schoolId, userId, role, sessionId, connection = null) => {
+    const assertSessionParticipantOrHost = async (
+        schoolId,
+        userId,
+        role,
+        sessionId,
+        connection = null,
+        { allowWaiting = false } = {}
+    ) => {
         const session = await repository.findSessionInSchool(schoolId, sessionId, connection);
         if (!session) throw new NotFoundError("Classroom session not found");
 
@@ -119,8 +126,14 @@ export const createLiveClassroomService = ({
         }
 
         const participant = await repository.findParticipant(schoolId, sessionId, userId, connection);
-        if (!participant || participant.participant_status === "REMOVED") {
-            throw new ForbiddenError("You are not an active participant in this session", "PARTICIPANT_REMOVED");
+        const allowedStatuses = allowWaiting ? ["JOINED", "WAITING"] : ["JOINED"];
+        if (!participant || !allowedStatuses.includes(participant.participant_status)) {
+            throw new ForbiddenError(
+                participant?.participant_status === "WAITING"
+                    ? "Waiting room admission by the teacher is required"
+                    : "You are not an active participant in this session",
+                participant?.participant_status === "REMOVED" ? "PARTICIPANT_REMOVED" : "PARTICIPANT_NOT_ADMITTED"
+            );
         }
         return { session, participant };
     };
@@ -153,9 +166,11 @@ export const createLiveClassroomService = ({
         wsGateway.broadcastToRoom(`school:${schoolId}:session:${sessionId}`, {
             eventId,
             eventType,
+            type: eventType,
             eventVersion: 1,
             sessionId: String(sessionId),
             sequenceNumber: Number(sequenceNumber),
+            seq: Number(sequenceNumber),
             controlRevision: Number(controlRevision),
             occurredAt: new Date().toISOString(),
             actor,
@@ -163,18 +178,32 @@ export const createLiveClassroomService = ({
         });
     };
 
-    const recordAndBroadcast = async ({ schoolId, sessionId, eventType, actorUserId, actorRole, payload, newStateValues = null }, connection) => {
+    const recordAndBroadcast = async ({
+        schoolId,
+        sessionId,
+        eventType,
+        actorUserId,
+        actorRole,
+        payload,
+        newStateValues = null,
+        isControlCommand = false,
+        isPresentationMutation = false
+    }, connection) => {
         const state = await repository.getSessionState(schoolId, sessionId, connection, true);
         const session = await repository.findSessionInSchool(schoolId, sessionId, connection, true);
-        const nextSeq = Number(state.last_sequence_number) + 1;
-        const nextControlRev = Number(session.control_revision) + 1;
-        const nextStateRev = Number(state.state_revision) + 1;
+        const nextSeq = Number(state?.last_sequence_number ?? 0) + 1;
+        const currentControlRev = Number(session?.control_revision ?? 0);
+        const nextControlRev = isControlCommand ? currentControlRev + 1 : currentControlRev;
+        const currentStateRev = Number(state?.state_revision ?? 0);
+        const nextStateRev = (isPresentationMutation || isControlCommand) ? currentStateRev + 1 : currentStateRev;
 
-        await executeMutation(
-            `UPDATE classroom_sessions SET control_revision = ? WHERE school_id = ? AND id = ?`,
-            [nextControlRev, String(schoolId), String(sessionId)],
-            connection
-        );
+        if (isControlCommand) {
+            await executeMutation(
+                `UPDATE classroom_sessions SET control_revision = ? WHERE school_id = ? AND id = ?`,
+                [nextControlRev, String(schoolId), String(sessionId)],
+                connection
+            );
+        }
 
         await executeMutation(
             `UPDATE classroom_session_state
@@ -272,6 +301,7 @@ export const createLiveClassroomService = ({
             }).catch(() => null);
             client.send({
                 eventType: "SYNC.SNAPSHOT",
+                type: "SYNC.SNAPSHOT",
                 sessionId: client.channelMeta.sessionId,
                 payload: snap
             });
@@ -286,12 +316,22 @@ export const createLiveClassroomService = ({
                     sessionId,
                     lastAppliedSequence: Number(msg.lastAppliedSequence ?? 0)
                 });
+                const evName = syncData.syncMode === "EVENTS" ? "SYNC.EVENTS" : "SYNC.SNAPSHOT";
                 client.send({
-                    eventType: syncData.syncMode === "EVENTS" ? "SYNC.EVENTS" : "SYNC.SNAPSHOT",
+                    eventType: evName,
+                    type: evName,
                     sessionId,
                     payload: syncData
                 });
             }
+        },
+        async onDisconnect(client) {
+            await executeMutation(
+                `UPDATE classroom_session_participants
+                 SET connection_status = 'DISCONNECTED', last_seen_at = CURRENT_TIMESTAMP(3)
+                 WHERE school_id = ? AND session_id = ? AND user_id = ?`,
+                [String(client.user.schoolId), String(client.channelMeta.sessionId), String(client.user.userId)]
+            ).catch(() => {});
         }
     });
 
@@ -323,10 +363,14 @@ export const createLiveClassroomService = ({
         },
 
         async createSession({ schoolId, teacherId, payload }) {
-            const assigned = await classes.isTeacherAssignedToSection(schoolId, teacherId, payload.sectionId);
+            const subRows = await executeQuery(`SELECT id FROM subjects WHERE school_id = ? AND id = ? LIMIT 1`, [String(schoolId), String(payload.subjectId)]);
+            if (subRows.length === 0) throw new NotFoundError("Subject not found in school");
+
+            const assigned = await classes.isTeacherAssignedToSubjectSection(schoolId, teacherId, payload.sectionId, payload.subjectId);
             if (!assigned) {
-                throw new ForbiddenError("You are not assigned to this section", "TEACHER_ASSIGNMENT_INVALID");
+                throw new ForbiddenError("You are not assigned to teach this subject in the selected section", "TEACHER_ASSIGNMENT_INVALID");
             }
+
             const secRows = await executeQuery(
                 `SELECT sec.class_id AS classId, sec.academic_year_id AS academicYearId, s.timezone
                  FROM sections sec INNER JOIN schools s ON s.id = sec.school_id
@@ -334,6 +378,17 @@ export const createLiveClassroomService = ({
                 [String(schoolId), String(payload.sectionId)]
             );
             if (secRows.length === 0) throw new NotFoundError("Section not found");
+
+            if (payload.lessonScheduleId) {
+                const lsRows = await executeQuery(
+                    `SELECT id, section_id AS sectionId FROM lesson_schedules WHERE school_id = ? AND id = ? LIMIT 1`,
+                    [String(schoolId), String(payload.lessonScheduleId)]
+                );
+                if (lsRows.length === 0) throw new NotFoundError("Lesson schedule not found in school");
+                if (String(lsRows[0].sectionId) !== String(payload.sectionId)) {
+                    throw new UnprocessableEntityError("lessonScheduleId does not belong to target section", "SECTION_MISMATCH");
+                }
+            }
 
             let initialPointer = {};
             if (payload.lessonId || payload.lessonVersionId) {
@@ -345,6 +400,13 @@ export const createLiveClassroomService = ({
                     lessonId: payload.lessonId,
                     lessonVersionId: payload.lessonVersionId
                 });
+                const lessonMeta = await executeQuery(
+                    `SELECT class_id AS classId, subject_id AS subjectId FROM lessons WHERE school_id = ? AND id = ? LIMIT 1`,
+                    [String(schoolId), String(payload.lessonId)]
+                );
+                if (lessonMeta[0] && (String(lessonMeta[0].classId) !== String(secRows[0].classId) || String(lessonMeta[0].subjectId) !== String(payload.subjectId))) {
+                    throw new UnprocessableEntityError("Pinned lesson class or subject does not match session scope", "LESSON_SCOPE_MISMATCH");
+                }
                 const nav = buildLinearSlideNav(tree);
                 if (nav.length > 0) initialPointer = nav[0];
             }
@@ -410,6 +472,60 @@ export const createLiveClassroomService = ({
             };
         },
 
+        async updateSession({ schoolId, teacherId, sessionId, payload }) {
+            return withTransaction(async (connection) => {
+                const session = await assertSessionHost(schoolId, teacherId, sessionId, connection, true);
+                if (["COMPLETED", "CANCELLED"].includes(session.session_status)) {
+                    throw new ConflictError("Cannot update a closed classroom session", null, "SESSION_ALREADY_COMPLETED");
+                }
+                const cleanTitle = payload.sessionTitle ? sanitizePlainText(payload.sessionTitle) : null;
+                if (payload.sessionTitle !== undefined && !cleanTitle) {
+                    throw new UnprocessableEntityError("Session title cannot be empty", "VALIDATION_FAILED");
+                }
+                await executeMutation(
+                    `UPDATE classroom_sessions
+                     SET session_title = COALESCE(?, session_title),
+                         waiting_room_enabled = COALESCE(?, waiting_room_enabled),
+                         scheduled_start_at = CASE WHEN ? THEN ? ELSE scheduled_start_at END
+                     WHERE school_id = ? AND id = ?`,
+                    [
+                        cleanTitle,
+                        payload.waitingRoomEnabled !== undefined ? (payload.waitingRoomEnabled ? 1 : 0) : null,
+                        payload.scheduledStartAt !== undefined ? 1 : 0,
+                        payload.scheduledStartAt ? toMysqlDatetime3(payload.scheduledStartAt) : null,
+                        String(schoolId),
+                        String(sessionId)
+                    ],
+                    connection
+                );
+                const updated = await repository.findSessionInSchool(schoolId, sessionId, connection);
+                return formatSessionDto(updated);
+            });
+        },
+
+        async getSessionHistory({ schoolId, userId, role, sessionId }) {
+            await assertSessionParticipantOrHost(schoolId, userId, role, sessionId);
+            const events = await executeQuery(
+                `SELECT event_id AS eventId, sequence_number AS sequenceNumber, event_type AS eventType,
+                        actor_user_id AS actorUserId, payload, occurred_at AS occurredAt
+                 FROM classroom_session_events
+                 WHERE school_id = ? AND session_id = ?
+                 ORDER BY sequence_number ASC`,
+                [String(schoolId), String(sessionId)]
+            );
+            return {
+                sessionId: String(sessionId),
+                events: events.map((ev) => ({
+                    eventId: ev.eventId,
+                    sequenceNumber: Number(ev.sequenceNumber),
+                    eventType: ev.eventType,
+                    actorUserId: ev.actorUserId ? String(ev.actorUserId) : null,
+                    payload: parseJson(ev.payload, {}),
+                    occurredAt: ev.occurredAt ? new Date(ev.occurredAt).toISOString() : null
+                }))
+            };
+        },
+
         async transitionSession({ schoolId, teacherId, sessionId, action, expectedRevision = undefined, reason = null }) {
             const txResult = await withTransaction(async (connection) => {
                 const session = await assertSessionHost(schoolId, teacherId, sessionId, connection, true);
@@ -469,7 +585,8 @@ export const createLiveClassroomService = ({
                     actorUserId: teacherId,
                     actorRole: "TEACHER",
                     payload: { sessionStatus: nextStatus, reason },
-                    newStateValues
+                    newStateValues,
+                    isControlCommand: true
                 }, connection);
 
                 await repository.appendAudit({
@@ -529,8 +646,8 @@ export const createLiveClassroomService = ({
                          SET participant_status = ?, connection_status = 'CONNECTED',
                              first_joined_at = COALESCE(first_joined_at, CURRENT_TIMESTAMP(3)),
                              last_joined_at = CURRENT_TIMESTAMP(3), last_seen_at = CURRENT_TIMESTAMP(3)
-                         WHERE id = ?`,
-                        [targetParticipantStatus, existing.id],
+                         WHERE school_id = ? AND id = ?`,
+                        [targetParticipantStatus, String(schoolId), String(existing.id)],
                         connection
                     );
                 } else {
@@ -569,7 +686,7 @@ export const createLiveClassroomService = ({
 
         async leaveSession({ schoolId, userId, role, sessionId }) {
             const txResult = await withTransaction(async (connection) => {
-                const { participant } = await assertSessionParticipantOrHost(schoolId, userId, role, sessionId, connection);
+                const { participant } = await assertSessionParticipantOrHost(schoolId, userId, role, sessionId, connection, { allowWaiting: true });
                 if (!participant) throw new NotFoundError("Participant record not found");
                 await executeMutation(
                     `UPDATE classroom_session_participants
@@ -589,6 +706,7 @@ export const createLiveClassroomService = ({
                 return { broadcast };
             });
             txResult.broadcast.afterCommit();
+            wsGateway.disconnectUserFromRoom(`school:${schoolId}:session:${sessionId}`, userId, "PARTICIPANT_LEFT");
             return { sessionId: String(sessionId), participantStatus: "LEFT" };
         },
 
@@ -607,8 +725,8 @@ export const createLiveClassroomService = ({
 
                 if (action === "admit") {
                     await executeMutation(
-                        `UPDATE classroom_session_participants SET participant_status = 'JOINED', last_joined_at = CURRENT_TIMESTAMP(3) WHERE id = ?`,
-                        [target.id],
+                        `UPDATE classroom_session_participants SET participant_status = 'JOINED', last_joined_at = CURRENT_TIMESTAMP(3) WHERE school_id = ? AND id = ?`,
+                        [String(schoolId), String(target.id)],
                         connection
                     );
                 } else {
@@ -616,8 +734,8 @@ export const createLiveClassroomService = ({
                         throw new UnprocessableEntityError("Host teacher cannot remove themselves", "VALIDATION_FAILED");
                     }
                     await executeMutation(
-                        `UPDATE classroom_session_participants SET participant_status = 'REMOVED', connection_status = 'DISCONNECTED', last_left_at = CURRENT_TIMESTAMP(3) WHERE id = ?`,
-                        [target.id],
+                        `UPDATE classroom_session_participants SET participant_status = 'REMOVED', connection_status = 'DISCONNECTED', last_left_at = CURRENT_TIMESTAMP(3) WHERE school_id = ? AND id = ?`,
+                        [String(schoolId), String(target.id)],
                         connection
                     );
                 }
@@ -787,7 +905,8 @@ export const createLiveClassroomService = ({
                         blockId: target.blockId,
                         slideId: target.slideId,
                         playbackPositionMs: payload.playbackPositionMs ?? Number(state.playback_position_ms)
-                    }
+                    },
+                    isPresentationMutation: true
                 }, connection);
 
                 return {
@@ -825,9 +944,17 @@ export const createLiveClassroomService = ({
 
         async startActivity({ schoolId, teacherId, sessionId, blockId, payload }) {
             const txResult = await withTransaction(async (connection) => {
-                const session = await assertSessionHost(schoolId, teacherId, sessionId, connection);
+                const session = await assertSessionHost(schoolId, teacherId, sessionId, connection, true);
                 if (session.session_status !== "LIVE") {
                     throw new ConflictError("Session must be LIVE to start an activity", null, "SESSION_NOT_LIVE");
+                }
+                const activeActs = await executeQuery(
+                    `SELECT id FROM classroom_activity_instances WHERE school_id = ? AND session_id = ? AND activity_status = 'ACTIVE' LIMIT 1`,
+                    [String(schoolId), String(sessionId)],
+                    connection
+                );
+                if (activeActs.length > 0) {
+                    throw new ConflictError("Close the currently active classroom activity before starting another", null, "ACTIVITY_ALREADY_ACTIVE");
                 }
 
                 let config = payload.activityConfig || { question: "Quick Concept Check", options: ["Yes", "No"], showResultsToStudents: true };
@@ -865,7 +992,8 @@ export const createLiveClassroomService = ({
                     actorUserId: teacherId,
                     actorRole: "TEACHER",
                     payload: { activityId, activityType: payload.activityType },
-                    newStateValues: { activeActivityInstanceId: activityId, presentationStatus: "WAITING_FOR_INTERACTION" }
+                    newStateValues: { activeActivityInstanceId: activityId, presentationStatus: "WAITING_FOR_INTERACTION" },
+                    isControlCommand: true
                 }, connection);
 
                 await repository.appendAudit({ schoolId, sessionId, actorUserId: teacherId, actionType: "ACTIVITY_STARTED", targetType: "ACTIVITY", targetId: activityId }, connection);
@@ -881,7 +1009,8 @@ export const createLiveClassroomService = ({
         },
 
         async submitActivityResponse({ schoolId, userId, role, sessionId, activityId, payload, idempotencyKey = null }) {
-            const key = String(payload.submissionIdempotencyKey || idempotencyKey || crypto.randomUUID());
+            const explicitKey = payload.submissionIdempotencyKey || idempotencyKey;
+            const key = String(explicitKey || crypto.randomUUID());
             const txResult = await withTransaction(async (connection) => {
                 await assertSessionParticipantOrHost(schoolId, userId, role, sessionId, connection);
                 const rows = await executeQuery(
@@ -893,16 +1022,28 @@ export const createLiveClassroomService = ({
                 if (rows[0].activity_status !== "ACTIVE") {
                     throw new ConflictError("Activity is no longer accepting responses", null, "ACTIVITY_NOT_ACTIVE");
                 }
+                const activityConfig = parseJson(rows[0].activity_config, {});
 
                 const existing = await executeQuery(
                     `SELECT id, public_id AS publicId, submitted_at AS submittedAt
                      FROM classroom_activity_responses
-                     WHERE activity_instance_id = ? AND student_id = ? AND submission_idempotency_key = ? LIMIT 1`,
-                    [String(activityId), String(userId), key],
+                     WHERE school_id = ? AND activity_instance_id = ? AND student_id = ? AND submission_idempotency_key = ? LIMIT 1`,
+                    [String(schoolId), String(activityId), String(userId), key],
                     connection
                 );
                 if (existing.length > 0) {
                     return { responseId: String(existing[0].id), duplicate: true, submittedAt: existing[0].submittedAt, broadcast: null };
+                }
+
+                if (!activityConfig.allowMultiple) {
+                    const priorStudentRows = await executeQuery(
+                        `SELECT id FROM classroom_activity_responses WHERE school_id = ? AND activity_instance_id = ? AND student_id = ? LIMIT 1`,
+                        [String(schoolId), String(activityId), String(userId)],
+                        connection
+                    );
+                    if (priorStudentRows.length > 0) {
+                        throw new ConflictError("You have already submitted a response to this activity", null, "DUPLICATE_RESPONSE");
+                    }
                 }
 
                 const res = await executeMutation(
@@ -1197,7 +1338,7 @@ export const createLiveClassroomService = ({
             const schoolRows = await executeQuery(`SELECT timezone FROM schools WHERE id = ? LIMIT 1`, [String(schoolId)]);
             const tz = resolveSafeTimezone(schoolRows[0]?.timezone);
             const startUtcIso = localDateTimeToUtcIso(date, "00:00:00", tz);
-            const endUtcIso = localDateTimeToUtcIso(date, "23:59:59", tz);
+            const endUtcIso = new Date(Date.parse(localDateTimeToUtcIso(date, "23:59:59", tz)) + 999).toISOString();
             const completedClasses = await repository.getTodayCompletedCountForDashboard(schoolId, teacherId, startUtcIso, endUtcIso);
             return { completedClasses };
         },
@@ -1206,7 +1347,7 @@ export const createLiveClassroomService = ({
             const schoolRows = await executeQuery(`SELECT timezone FROM schools WHERE id = ? LIMIT 1`, [String(schoolId)]);
             const tz = resolveSafeTimezone(schoolRows[0]?.timezone);
             const startUtcIso = localDateTimeToUtcIso(fromDate, "00:00:00", tz);
-            const endUtcIso = localDateTimeToUtcIso(toDate, "23:59:59", tz);
+            const endUtcIso = new Date(Date.parse(localDateTimeToUtcIso(toDate, "23:59:59", tz)) + 999).toISOString();
             const rows = await repository.getSessionsOverlayForWindow(schoolId, teacherId, startUtcIso, endUtcIso);
             return {
                 status: "OK",

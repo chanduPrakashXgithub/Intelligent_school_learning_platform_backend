@@ -136,7 +136,7 @@ export const createAnalyticsService = ({ repository = analyticsRepository } = {}
         const from = query.from || addDaysIsoDate(today, -29);
         const to = query.to || today;
         const startUtc = localDateTimeToUtcIso(from, "00:00:00", timezone).replace("T", " ").replace("Z", "");
-        const endUtc = localDateTimeToUtcIso(to, "23:59:59", timezone).replace("T", " ").replace("Z", "");
+        const endUtc = localDateTimeToUtcIso(to, "23:59:59", timezone).replace(".000Z", ".999").replace("T", " ").replace("Z", "");
         return { timezone, from, to, startUtc, endUtc };
     };
 
@@ -271,7 +271,10 @@ export const createAnalyticsService = ({ repository = analyticsRepository } = {}
                 unavailableReason: "OFFICIAL_ATTENDANCE_OUT_OF_SCOPE"
             });
 
-            const hasAnyEvidence = assessmentAverage.sampleSize > 0 || classroomParticipationRate.sampleSize > 0;
+            const hasAnyEvidence =
+                assessmentAverage.sampleSize > 0 ||
+                classroomParticipationRate.sampleSize > 0 ||
+                lessonDeliveryRate.sampleSize > 0;
             return {
                 window: { from: window.from, to: window.to, timezone: window.timezone },
                 assignedSectionCount: sections.length,
@@ -633,6 +636,10 @@ export const createAnalyticsService = ({ repository = analyticsRepository } = {}
             if (!topic) {
                 throw new NotFoundError("Curriculum topic not found");
             }
+            const allowed = await repository.checkTeacherSubjectAccess(schoolId, teacherId, topic.subjectId);
+            if (!allowed) {
+                throw new ForbiddenError("You are not authorized to view analytics for this subject topic", "SUBJECT_ACCESS_DENIED");
+            }
             const window = await resolveDateWindow(schoolId, query);
             const [summaryRows, studentRows] = await Promise.all([
                 repository.getStudentTopicPerformance({ schoolId, teacherId, filters: { ...query, topicId }, startUtc: window.startUtc, endUtc: window.endUtc }),
@@ -725,7 +732,7 @@ export const createAnalyticsService = ({ repository = analyticsRepository } = {}
             };
         },
 
-        async getAssignmentDrilldown({ schoolId, teacherId, assignmentId }) {
+        async getAssignmentDrilldown({ schoolId, teacherId, assignmentId, query = {} }) {
             const assignment = await repository.findAssignmentForTeacher(schoolId, teacherId, assignmentId);
             if (!assignment) {
                 throw new NotFoundError("Assessment assignment not found");
@@ -733,7 +740,13 @@ export const createAnalyticsService = ({ repository = analyticsRepository } = {}
             if (String(assignment.teacherId) !== String(teacherId)) {
                 throw new ForbiddenError("You do not own this assessment assignment", "ASSIGNMENT_OWNERSHIP_REQUIRED");
             }
-            const questions = await repository.getAssignmentQuestionBreakdown({ schoolId, assignmentId });
+            const window = query.from && query.to ? await resolveDateWindow(schoolId, query) : null;
+            const questions = await repository.getAssignmentQuestionBreakdown({
+                schoolId,
+                assignmentId,
+                startUtc: window?.startUtc ?? null,
+                endUtc: window?.endUtc ?? null
+            });
             return {
                 assignment: {
                     assignmentId: String(assignment.assignmentId),

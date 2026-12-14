@@ -43,6 +43,7 @@ export function decodeWsFrames(buffer) {
     while (offset + 2 <= buffer.length) {
         const firstByte = buffer[offset];
         const secondByte = buffer[offset + 1];
+        const fin = (firstByte & 0x80) !== 0;
         const opcode = firstByte & 0x0f;
         const masked = (secondByte & 0x80) !== 0;
         let payloadLength = secondByte & 0x7f;
@@ -79,7 +80,7 @@ export function decodeWsFrames(buffer) {
             payload = Buffer.from(buffer.subarray(cursor, cursor + payloadLength));
         }
 
-        frames.push({ opcode, payload });
+        frames.push({ fin, opcode, payload });
         offset = cursor + payloadLength;
     }
 
@@ -230,7 +231,8 @@ export function createWebSocketGateway({
             typeof payload !== "object" ||
             !isValidId(payload.userId) ||
             !isValidId(payload.schoolId) ||
-            !VALID_ROLES.has(payload.role)
+            !VALID_ROLES.has(payload.role) ||
+            (payload.role === USER_ROLES.TEACHER && payload.teacherId !== undefined && !isValidId(payload.teacherId))
         ) {
             const err = new Error("Invalid token claims");
             err.httpStatus = 401;
@@ -257,6 +259,22 @@ export function createWebSocketGateway({
             const err = new Error("Session token revoked or role mismatch");
             err.httpStatus = 401;
             throw err;
+        }
+
+        if (payload.sessionJti) {
+            const sessRows = await query(
+                `SELECT id, revoked_at, expires_at
+                 FROM auth_sessions
+                 WHERE school_id = ? AND user_id = ? AND session_jti = ?
+                 LIMIT 1`,
+                [String(user.school_id), String(user.id), String(payload.sessionJti)]
+            );
+            const sess = sessRows[0];
+            if (!sess || sess.revoked_at || (sess.expires_at && new Date(sess.expires_at).getTime() <= Date.now())) {
+                const err = new Error("Authentication session revoked or expired");
+                err.httpStatus = 401;
+                throw err;
+            }
         }
 
         return {
@@ -325,6 +343,8 @@ export function createWebSocketGateway({
             );
 
             let buffer = Buffer.alloc(0);
+            let fragmentOpcode = null;
+            let fragmentChunks = [];
             const messageTimes = [];
 
             const client = {
@@ -395,7 +415,28 @@ export function createWebSocketGateway({
                         client.isAlive = true;
                         continue;
                     }
-                    if (frame.opcode === 0x1) {
+                    if (frame.opcode === 0x1 || frame.opcode === 0x0) {
+                        let completePayload = null;
+                        if (frame.opcode === 0x1) {
+                            if (frame.fin) {
+                                completePayload = frame.payload;
+                            } else {
+                                fragmentOpcode = 0x1;
+                                fragmentChunks = [frame.payload];
+                                continue;
+                            }
+                        } else if (fragmentOpcode === 0x1) {
+                            fragmentChunks.push(frame.payload);
+                            if (!frame.fin) {
+                                continue;
+                            }
+                            completePayload = Buffer.concat(fragmentChunks);
+                            fragmentOpcode = null;
+                            fragmentChunks = [];
+                        } else {
+                            continue;
+                        }
+
                         const now = Date.now();
                         while (messageTimes.length > 0 && messageTimes[0] <= now - 10_000) {
                             messageTimes.shift();
@@ -411,7 +452,7 @@ export function createWebSocketGateway({
 
                         let msg;
                         try {
-                            msg = JSON.parse(frame.payload.toString("utf8"));
+                            msg = JSON.parse(completePayload.toString("utf8"));
                         } catch {
                             sendJson(client, {
                                 eventType: "ERROR",

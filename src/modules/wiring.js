@@ -53,7 +53,7 @@ export function initializeModuleWiring() {
                 : null;
 
             const scoredAssessments = recentAssessments.filter(
-                (a) => a.percentage !== null && a.percentage !== undefined
+                (a) => a.percentage !== null && a.percentage !== undefined && ["GRADED", "RELEASED"].includes(a.resultStatus)
             );
             let overallGrade = null;
             if (scoredAssessments.length > 0) {

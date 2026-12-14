@@ -191,6 +191,17 @@ test("Teacher Dashboard API Integration Test Suite", async (t) => {
         assert.ok(Array.isArray(json.data.notifications));
 
         assert.ok(json.data.sources);
+        assert.equal(json.data.sources.timetable, "SUCCESS");
+        assert.equal(json.data.sources.teachingStudio, "SUCCESS");
+        assert.equal(json.data.sources.assessment, "SUCCESS");
+        assert.equal(json.data.sources.notifications, "SUCCESS");
+        assert.equal(typeof json.data.summary.todayClasses, "number");
+        assert.equal(typeof json.data.summary.completedClasses, "number");
+        assert.equal(typeof json.data.summary.upcomingClasses, "number");
+        assert.equal(typeof json.data.summary.pendingTasks, "number");
+        assert.equal(typeof json.data.summary.unreadNotifications, "number");
+        assert.equal(typeof json.data.summary.draftLessons, "number");
+        assert.equal(typeof json.data.summary.pendingGrading, "number");
         assert.ok(Array.isArray(json.data.quickActions));
         assert.equal(json.data.quickActions.length, 4);
         assert.equal(json.data.quickActions.find((a) => a.key === "START_LIVE_CLASS")?.enabled, true);
@@ -215,7 +226,15 @@ test("Teacher Dashboard API Integration Test Suite", async (t) => {
         assert.ok(json.data.teacher);
         assert.equal(json.data.schoolTimezone, "Asia/Kolkata");
         assert.ok(json.data.summary);
-        assert.ok(json.data.sources);
+        assert.equal(json.data.sources?.timetable, "SUCCESS");
+        assert.equal(json.data.sources?.teachingStudio, "SUCCESS");
+        assert.equal(json.data.sources?.assessment, "SUCCESS");
+        assert.equal(json.data.sources?.notifications, "SUCCESS");
+        assert.equal(typeof json.data.summary.todayClasses, "number");
+        assert.equal(typeof json.data.summary.completedClasses, "number");
+        assert.equal(typeof json.data.summary.upcomingClasses, "number");
+        assert.equal(typeof json.data.summary.pendingTasks, "number");
+        assert.equal(typeof json.data.summary.unreadNotifications, "number");
         assert.equal("tasks" in json.data, false);
     });
 
@@ -260,7 +279,9 @@ test("Teacher Dashboard API Integration Test Suite", async (t) => {
         assert.ok(json.data.academicYear);
         assert.ok(Array.isArray(json.data.assignedSections));
         assert.ok(Array.isArray(json.data.classes));
-        assert.equal(json.data.sourceStatus, "UNAVAILABLE");
+        assert.equal(typeof json.data.metrics.todayClasses, "number");
+        assert.equal(typeof json.data.metrics.completedClasses, "number");
+        assert.equal(json.data.sourceStatus, "SUCCESS");
     });
 
     // Test 9: GET /api/v1/teacher/dashboard/upcoming endpoint verification.
@@ -285,7 +306,7 @@ test("Teacher Dashboard API Integration Test Suite", async (t) => {
         assert.ok(Array.isArray(json.data.classes));
         assert.equal(json.data.pagination.page, 1);
         assert.equal(json.data.pagination.limit, 10);
-        assert.equal(json.data.sourceStatus, "UNAVAILABLE");
+        assert.equal(json.data.sourceStatus, "SUCCESS");
     });
 
     // Test 10: GET /api/v1/teacher/dashboard/pending-work endpoint verification.
@@ -306,8 +327,9 @@ test("Teacher Dashboard API Integration Test Suite", async (t) => {
         assert.ok(json.meta?.requestId);
         assert.ok(Array.isArray(json.data.tasks));
         assert.ok(json.data.pagination);
-        assert.ok("metrics" in json.data);
-        assert.equal(json.data.sourceStatus, "UNAVAILABLE");
+        assert.equal(typeof json.data.metrics?.draftLessons, "number");
+        assert.equal(typeof json.data.metrics?.pendingGrading, "number");
+        assert.equal(json.data.sourceStatus, "SUCCESS");
     });
 
     // Test 11: GET /api/v1/teacher/dashboard/alerts endpoint verification.
@@ -326,11 +348,11 @@ test("Teacher Dashboard API Integration Test Suite", async (t) => {
         assert.equal(response.status, 200);
         assert.equal(json.success, true);
         assert.ok(json.meta?.requestId);
-        assert.equal(json.data.unreadCount, null);
+        assert.equal(typeof json.data.unreadCount, "number");
         assert.ok(Array.isArray(json.data.notifications));
         assert.equal(json.data.pagination.page, 1);
         assert.equal(json.data.pagination.limit, 5);
-        assert.equal(json.data.sourceStatus, "UNAVAILABLE");
+        assert.equal(json.data.sourceStatus, "SUCCESS");
     });
 
     // Test 12: Sub-endpoints enforce tenant isolation against client override.

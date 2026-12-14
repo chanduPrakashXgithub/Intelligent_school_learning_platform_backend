@@ -4,7 +4,9 @@ import { authenticate } from "../../middlewares/authenticate.middleware.js";
 import { tenantContext } from "../../middlewares/tenant-context.middleware.js";
 import { authorizeRole } from "../../middlewares/authorize.middleware.js";
 import { validate } from "../../middlewares/validate.middleware.js";
+import { createRateLimiter } from "../../middlewares/rate-limit.middleware.js";
 import { USER_ROLES } from "../../config/constants.js";
+import { env } from "../../config/env.js";
 
 import {
     assessmentIdParamSchema,
@@ -52,7 +54,7 @@ export function createAssessmentsRouter(controller = assessmentsController, midd
     const tenant = middlewareOverrides.tenantContext ?? tenantContext;
     const authorizeTeacher = middlewareOverrides.authorizeTeacher ?? authorizeRole(USER_ROLES.TEACHER);
     const authorizeStudent = middlewareOverrides.authorizeStudent ?? authorizeRole(USER_ROLES.STUDENT);
-    const authorizeAdmin = middlewareOverrides.authorizeAdmin ?? authorizeRole(USER_ROLES.SCHOOL_ADMIN);
+    const authorizeAdmin = middlewareOverrides.authorizeAdmin ?? authorizeRole(USER_ROLES.ADMIN);
 
     const teacherGuard = [auth, tenant, authorizeTeacher];
     const studentGuard = [auth, tenant, authorizeStudent];
@@ -110,12 +112,17 @@ export function createAssessmentsRouter(controller = assessmentsController, midd
     router.post("/teacher/assessment-assignments/:assignmentId/release-results", ...teacherGuard, validate(releaseResultsSchema), controller.releaseAssignmentResults);
 
     // Student Delivery & Attempt Lifecycle
+    const attemptRateLimiter = createRateLimiter({
+        windowMs: 60_000,
+        maxRequests: env.NODE_ENV === "production" ? 120 : 1000,
+        keyPrefix: "student-assessment-attempt"
+    });
     router.get("/student/assessments", ...studentGuard, validate(studentListAssessmentsSchema), controller.listStudentAssessments);
     router.get("/student/assessments/:assignmentId", ...studentGuard, validate(assignmentParamSchema), controller.getStudentAssignmentDetails);
-    router.post("/student/assessments/:assignmentId/attempts", ...studentGuard, validate(assignmentParamSchema), controller.startStudentAttempt);
+    router.post("/student/assessments/:assignmentId/attempts", ...studentGuard, attemptRateLimiter, validate(assignmentParamSchema), controller.startStudentAttempt);
     router.get("/student/attempts/:attemptId/resume", ...studentGuard, validate(attemptParamSchema), controller.resumeStudentAttempt);
-    router.put("/student/attempts/:attemptId/responses", ...studentGuard, validate(studentSaveResponseSchema), controller.saveStudentResponse);
-    router.post("/student/attempts/:attemptId/submit", ...studentGuard, validate(studentSubmitAttemptSchema), controller.submitStudentAttempt);
+    router.put("/student/attempts/:attemptId/responses", ...studentGuard, attemptRateLimiter, validate(studentSaveResponseSchema), controller.saveStudentResponse);
+    router.post("/student/attempts/:attemptId/submit", ...studentGuard, attemptRateLimiter, validate(studentSubmitAttemptSchema), controller.submitStudentAttempt);
     router.get("/student/attempts/:attemptId/summary", ...studentGuard, validate(attemptParamSchema), controller.getStudentAttemptSummary);
 
     // Admin Read-Only Monitoring

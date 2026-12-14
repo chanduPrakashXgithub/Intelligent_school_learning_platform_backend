@@ -5,11 +5,35 @@ import { notificationsRepository } from "./notifications.repository.js";
 import { buildPaginationMeta, toMysqlDatetime3 } from "../../core/utils/date-timezone.js";
 import { NotFoundError } from "../../core/errors/not-found.error.js";
 import { UnprocessableEntityError } from "../../core/errors/unprocessable-entity.error.js";
+import { ValidationError } from "../../core/errors/validation.error.js";
+
+function sanitizeAnnouncementText(value) {
+    return String(value ?? "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+}
 
 export const createNotificationsService = ({
     repository = notificationsRepository,
     wsGateway = websocketGateway
-} = {}) => ({
+} = {}) => {
+    if (wsGateway?.registerNamespace) {
+        wsGateway.registerNamespace("/ws/notifications", {
+            authorizeUpgrade({ user }) {
+                return {
+                    roomKey: `school:${user.schoolId}:user:${user.userId}`
+                };
+            },
+            async onConnect(client) {
+                const unreadCount = await repository.countUnread(client.user.schoolId, client.user.userId).catch(() => 0);
+                client.send({
+                    eventType: "NOTIFICATION.SYNC",
+                    type: "NOTIFICATION_SYNC",
+                    payload: { unreadCount }
+                });
+            }
+        });
+    }
+
+    return {
     async createAndDispatchNotification({
         schoolId,
         recipientUserIds = [],
@@ -68,6 +92,19 @@ export const createNotificationsService = ({
                     },
                     connection
                 );
+                for (const externalChannel of ["EMAIL", "PUSH"]) {
+                    if (prefs.channels[externalChannel] === false) {
+                        await repository.insertDeliveryRecord(
+                            {
+                                schoolId,
+                                notificationId: notifId,
+                                channel: externalChannel,
+                                deliveryStatus: "SKIPPED_BY_PREFERENCE"
+                            },
+                            connection
+                        );
+                    }
+                }
 
                 created.push({
                     notificationId: notifId,
@@ -84,18 +121,22 @@ export const createNotificationsService = ({
         });
 
         for (const item of created) {
+            const notificationPayload = {
+                id: item.notificationId,
+                category: item.category,
+                eventType: item.eventType,
+                title: item.title,
+                body: item.body,
+                sourceType: item.sourceType,
+                sourceId: item.sourceId,
+                actionPath: item.actionPath
+            };
             wsGateway.broadcastToRoom(`school:${schoolId}:user:${item.userId}`, {
+                eventType: "NOTIFICATION.CREATED",
+                type: "NOTIFICATION_CREATED",
                 event: "NOTIFICATION_CREATED",
-                notification: {
-                    id: item.notificationId,
-                    category: item.category,
-                    eventType: item.eventType,
-                    title: item.title,
-                    body: item.body,
-                    sourceType: item.sourceType,
-                    sourceId: item.sourceId,
-                    actionPath: item.actionPath
-                }
+                payload: notificationPayload,
+                notification: notificationPayload
             });
         }
 
@@ -104,10 +145,13 @@ export const createNotificationsService = ({
 
     async listNotifications({ schoolId, userId, query }) {
         const offset = (query.page - 1) * query.limit;
+        const effectiveStatus = query.unreadOnly === "true"
+            ? "UNREAD"
+            : query.status;
         const { rows, total } = await repository.listNotifications({
             schoolId,
             userId,
-            filters: query,
+            filters: { ...query, status: effectiveStatus },
             offset,
             limit: query.limit
         });
@@ -141,6 +185,11 @@ export const createNotificationsService = ({
     },
 
     async createAnnouncement({ schoolId, userId, payload }) {
+        const cleanTitle = sanitizeAnnouncementText(payload.title);
+        const cleanBody = sanitizeAnnouncementText(payload.body);
+        if (!cleanTitle || !cleanBody) {
+            throw new ValidationError("Announcement title and body cannot be empty after HTML sanitization");
+        }
         if (payload.audienceScope === "SECTION" && !payload.sectionId) {
             throw new UnprocessableEntityError("sectionId is required when audienceScope is SECTION", "SECTION_ID_REQUIRED");
         }
@@ -162,8 +211,8 @@ export const createNotificationsService = ({
             schoolId,
             academicYearId: year.id,
             createdBy: userId,
-            title: payload.title,
-            body: payload.body,
+            title: cleanTitle,
+            body: cleanBody,
             priority: payload.priority,
             audienceScope: payload.audienceScope,
             sectionId: payload.sectionId ?? null,
@@ -181,11 +230,11 @@ export const createNotificationsService = ({
             recipientUserIds: recipients.filter((id) => id !== String(userId)),
             category: "COMMUNICATION",
             eventType: "ANNOUNCEMENT_PUBLISHED",
-            title: payload.title,
-            body: payload.body.slice(0, 240),
+            title: cleanTitle,
+            body: cleanBody.slice(0, 240),
             sourceType: "ANNOUNCEMENT",
             sourceId: announcementId,
-            actionPath: `/teacher/announcements/${announcementId}`,
+            actionPath: payload.audienceScope === "TEACHERS" ? `/teacher/announcements/${announcementId}` : null,
             sourceEventId: `announcement_${announcementId}`
         });
 
@@ -275,6 +324,7 @@ export const createNotificationsService = ({
     async countUnacknowledgedAnnouncements(schoolId, teacherId) {
         return repository.countUnacknowledgedAnnouncements({ schoolId, teacherId });
     }
-});
+    };
+};
 
 export const notificationsService = createNotificationsService();

@@ -574,6 +574,11 @@ export const createCommunicationService = ({
                                 participantRole: "STUDENT"
                             }, connection);
                         }
+                        await repository.deactivateRemovedClassParticipants({
+                            schoolId,
+                            conversationId: conv.id,
+                            activeStudentIds: students.map((st) => st.studentId)
+                        }, connection);
 
                         const sender = await repository.findUserInSchool(schoolId, userId, connection);
                         const messageType = assets.length > 0 ? "ATTACHMENT" : "ANNOUNCEMENT_REFERENCE";
