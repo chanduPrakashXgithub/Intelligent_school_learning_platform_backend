@@ -16,6 +16,12 @@ import assessmentsRoutes from "../../modules/assessments/assessments.routes.js";
 import notificationsRoutes from "../../modules/notifications/notifications.routes.js";
 import communicationRoutes from "../../modules/communication/communication.routes.js";
 import teachingResourcesRoutes from "../../modules/teaching-resources/resources.routes.js";
+import studentDashboardRoutes from "../../modules/student-dashboard/dashboard.routes.js";
+import studentLearningRoutes from "../../modules/student-learning/learning.routes.js";
+import studentTimetableRoutes from "../../modules/student-timetable/timetable.routes.js";
+import studentProgressRoutes from "../../modules/student-progress/progress.routes.js";
+import studentNotificationsRoutes from "../../modules/student-notifications/notifications.routes.js";
+import studentProfileRoutes from "../../modules/student-profile/profile.routes.js";
 
 initializeModuleWiring();
 
@@ -32,6 +38,13 @@ router.use("/teacher", teacherClassesRoutes);
 router.use("/teacher", teacherTimetableRoutes);
 router.use("/teacher", teachingStudioRoutes);
 router.use("/teacher", teacherProfileRoutes);
+
+router.use("/student", studentDashboardRoutes);
+router.use("/student", studentLearningRoutes);
+router.use("/student", studentTimetableRoutes);
+router.use("/student", studentProgressRoutes);
+router.use("/student", studentNotificationsRoutes);
+router.use("/student", studentProfileRoutes);
 
 router.use("/", liveClassroomRoutes);
 router.use("/", assessmentsRoutes);

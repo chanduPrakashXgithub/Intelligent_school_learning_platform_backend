@@ -171,7 +171,11 @@ export const createLiveClassroomRepository = (query = executeQuery, mutate = exe
         if (studentId) {
             where.push(`EXISTS (
                 SELECT 1 FROM student_enrollments se
-                WHERE se.school_id = cs.school_id AND se.section_id = cs.section_id AND se.student_id = ? AND se.status = 'ACTIVE'
+                WHERE se.school_id = cs.school_id
+                  AND se.section_id = cs.section_id
+                  AND se.academic_year_id = cs.academic_year_id
+                  AND se.student_id = ?
+                  AND se.status = 'ACTIVE'
             )`);
             params.push(String(studentId));
         }

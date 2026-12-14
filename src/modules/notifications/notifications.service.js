@@ -270,6 +270,35 @@ export const createNotificationsService = ({
         return repository.findTeacherAnnouncementById({ schoolId, teacherId, announcementId });
     },
 
+    async listStudentAnnouncements({ schoolId, studentId, query }) {
+        const offset = (query.page - 1) * query.limit;
+        const { rows, total } = await repository.listStudentAnnouncements({
+            schoolId,
+            studentId,
+            filters: query,
+            offset,
+            limit: query.limit
+        });
+        return { items: rows, pagination: buildPaginationMeta(query.page, query.limit, total) };
+    },
+
+    async getStudentAnnouncementDetails({ schoolId, studentId, announcementId }) {
+        const ann = await repository.findStudentAnnouncementById({ schoolId, studentId, announcementId });
+        if (!ann) {
+            throw new NotFoundError("Announcement not found");
+        }
+        return ann;
+    },
+
+    async acknowledgeStudentAnnouncement({ schoolId, studentId, announcementId }) {
+        const ann = await repository.findStudentAnnouncementById({ schoolId, studentId, announcementId });
+        if (!ann) {
+            throw new NotFoundError("Announcement not found");
+        }
+        await repository.acknowledgeAnnouncement({ schoolId, userId: studentId, announcementId });
+        return repository.findStudentAnnouncementById({ schoolId, studentId, announcementId });
+    },
+
     async getNotificationPreferences({ schoolId, userId }) {
         return repository.getPreferences(schoolId, userId);
     },

@@ -454,8 +454,8 @@ export const createLiveClassroomService = ({
             }
             if (role === "STUDENT") {
                 const enrolled = await executeQuery(
-                    `SELECT id FROM student_enrollments WHERE school_id = ? AND section_id = ? AND student_id = ? AND status = 'ACTIVE' LIMIT 1`,
-                    [String(schoolId), String(session.section_id), String(userId)]
+                    `SELECT id FROM student_enrollments WHERE school_id = ? AND section_id = ? AND academic_year_id = ? AND student_id = ? AND status = 'ACTIVE' LIMIT 1`,
+                    [String(schoolId), String(session.section_id), String(session.academic_year_id), String(userId)]
                 );
                 if (enrolled.length === 0) {
                     throw new ForbiddenError("You are not enrolled in this class section", "STUDENT_SECTION_MISMATCH");
@@ -620,8 +620,8 @@ export const createLiveClassroomService = ({
 
                 if (role === "STUDENT") {
                     const enrolled = await executeQuery(
-                        `SELECT id FROM student_enrollments WHERE school_id = ? AND section_id = ? AND student_id = ? AND status = 'ACTIVE' LIMIT 1`,
-                        [String(schoolId), String(session.section_id), String(userId)],
+                        `SELECT id FROM student_enrollments WHERE school_id = ? AND section_id = ? AND academic_year_id = ? AND student_id = ? AND status = 'ACTIVE' LIMIT 1`,
+                        [String(schoolId), String(session.section_id), String(session.academic_year_id), String(userId)],
                         connection
                     );
                     if (enrolled.length === 0) {

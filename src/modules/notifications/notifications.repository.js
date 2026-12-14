@@ -399,6 +399,105 @@ export const createNotificationsRepository = (query = executeQuery, mutate = exe
         return Number(rows[0]?.cnt ?? 0);
     },
 
+    async listStudentAnnouncements({ schoolId, studentId, filters, offset, limit }, executor = null) {
+        const where = [
+            "a.school_id = ?",
+            "a.is_published = 1",
+            "(a.expires_at IS NULL OR a.expires_at > UTC_TIMESTAMP(3))",
+            `(a.audience_scope = 'SCHOOL_WIDE' OR (a.audience_scope = 'SECTION' AND EXISTS (
+                SELECT 1 FROM student_enrollments se
+                INNER JOIN academic_years ay ON ay.id = se.academic_year_id AND ay.school_id = se.school_id
+                WHERE se.school_id = a.school_id
+                  AND se.student_id = ?
+                  AND se.section_id = a.section_id
+                  AND se.academic_year_id = a.academic_year_id
+                  AND se.status = 'ACTIVE'
+                  AND ay.is_current = 1
+            )))`
+        ];
+        const params = [String(schoolId), String(studentId)];
+
+        if (filters.priority && filters.priority !== "ALL") {
+            where.push("a.priority = ?");
+            params.push(filters.priority);
+        }
+        if (filters.requiresAcknowledgment === "TRUE") {
+            where.push("a.requires_acknowledgment = 1");
+        } else if (filters.requiresAcknowledgment === "FALSE") {
+            where.push("a.requires_acknowledgment = 0");
+        }
+
+        const whereSql = where.join(" AND ");
+        const countRows = await query(`SELECT COUNT(*) AS total FROM announcements a WHERE ${whereSql}`, params, executor);
+        const rows = await query(
+            `SELECT a.id, a.public_id AS publicId, a.title, a.body, a.priority,
+                    a.audience_scope AS audienceScope, a.section_id AS sectionId,
+                    sec.name AS sectionName, a.requires_acknowledgment AS requiresAcknowledgment,
+                    a.published_at AS publishedAt, a.expires_at AS expiresAt,
+                    u.name AS authorName,
+                    ack.acknowledged_at AS acknowledgedAt
+             FROM announcements a
+             INNER JOIN users u ON u.id = a.created_by AND u.school_id = a.school_id
+             LEFT JOIN sections sec ON sec.id = a.section_id AND sec.school_id = a.school_id
+             LEFT JOIN announcement_acknowledgments ack
+                ON ack.school_id = a.school_id AND ack.announcement_id = a.id AND ack.user_id = ?
+             WHERE ${whereSql}
+             ORDER BY a.published_at DESC, a.id DESC
+             LIMIT ? OFFSET ?`,
+            [String(studentId), ...params, limit, offset],
+            executor
+        );
+
+        return {
+            rows: rows.map((r) => ({
+                ...r,
+                id: String(r.id),
+                sectionId: r.sectionId ? String(r.sectionId) : null,
+                requiresAcknowledgment: Boolean(r.requiresAcknowledgment),
+                isAcknowledged: Boolean(r.acknowledgedAt)
+            })),
+            total: Number(countRows[0]?.total ?? 0)
+        };
+    },
+
+    async findStudentAnnouncementById({ schoolId, studentId, announcementId }, executor = null) {
+        const rows = await query(
+            `SELECT a.id, a.public_id AS publicId, a.title, a.body, a.priority,
+                    a.audience_scope AS audienceScope, a.section_id AS sectionId,
+                    sec.name AS sectionName, a.requires_acknowledgment AS requiresAcknowledgment,
+                    a.published_at AS publishedAt, a.expires_at AS expiresAt,
+                    u.name AS authorName, ack.acknowledged_at AS acknowledgedAt
+             FROM announcements a
+             INNER JOIN users u ON u.id = a.created_by AND u.school_id = a.school_id
+             LEFT JOIN sections sec ON sec.id = a.section_id AND sec.school_id = a.school_id
+             LEFT JOIN announcement_acknowledgments ack
+                ON ack.school_id = a.school_id AND ack.announcement_id = a.id AND ack.user_id = ?
+             WHERE a.school_id = ? AND a.id = ? AND a.is_published = 1
+               AND (a.expires_at IS NULL OR a.expires_at > UTC_TIMESTAMP(3))
+               AND (a.audience_scope = 'SCHOOL_WIDE' OR (a.audience_scope = 'SECTION' AND EXISTS (
+                   SELECT 1 FROM student_enrollments se
+                   INNER JOIN academic_years ay ON ay.id = se.academic_year_id AND ay.school_id = se.school_id
+                   WHERE se.school_id = a.school_id
+                     AND se.student_id = ?
+                     AND se.section_id = a.section_id
+                     AND se.academic_year_id = a.academic_year_id
+                     AND se.status = 'ACTIVE'
+                     AND ay.is_current = 1
+               )))
+             LIMIT 1`,
+            [String(studentId), String(schoolId), String(announcementId), String(studentId)],
+            executor
+        );
+        if (!rows[0]) return null;
+        return {
+            ...rows[0],
+            id: String(rows[0].id),
+            sectionId: rows[0].sectionId ? String(rows[0].sectionId) : null,
+            requiresAcknowledgment: Boolean(rows[0].requiresAcknowledgment),
+            isAcknowledged: Boolean(rows[0].acknowledgedAt)
+        };
+    },
+
     async listUsersForAnnouncementScope({ schoolId, audienceScope, sectionId }, executor = null) {
         if (audienceScope === "TEACHERS") {
             const rows = await query(

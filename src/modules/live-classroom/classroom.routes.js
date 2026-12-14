@@ -52,9 +52,9 @@ export function createLiveClassroomRouter(controller = liveClassroomController, 
     router.get("/teacher/live-classroom/sessions/history", ...teacherGuard, validate(listSessionsSchema), controller.listSessions);
     router.post("/teacher/live-classroom/sessions", ...teacherGuard, validate(createSessionSchema), controller.createSession);
 
-    router.get("/student/live-classroom/sessions", ...participantGuard, validate(listSessionsSchema), controller.listSessions);
-    router.post("/student/live-classroom/sessions/:sessionId/join", ...participantGuard, validate(sessionIdParamSchema), controller.joinSession);
-    router.get("/student/live-classroom/sessions/:sessionId/summary", ...participantGuard, validate(sessionIdParamSchema), controller.getSessionSummary);
+    router.get("/student/live-classroom/sessions", ...studentGuard, validate(listSessionsSchema), controller.listSessions);
+    router.post("/student/live-classroom/sessions/:sessionId/join", ...studentGuard, validate(sessionIdParamSchema), controller.joinSession);
+    router.get("/student/live-classroom/sessions/:sessionId/summary", ...studentGuard, validate(sessionIdParamSchema), controller.getSessionSummary);
 
     router.get("/live-classroom/sessions", ...participantGuard, validate(listSessionsSchema), controller.listSessions);
     router.post("/live-classroom/sessions", ...teacherGuard, validate(createSessionSchema), controller.createSession);

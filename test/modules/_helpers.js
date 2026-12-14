@@ -257,7 +257,8 @@ export async function cleanupSchoolsByIds(schoolIds) {
         `UPDATE content_items SET current_published_version_id = NULL WHERE school_id IN (${placeholders})`,
         `UPDATE communication_conversations SET last_message_id = NULL WHERE school_id IN (${placeholders})`,
         `UPDATE communication_messages SET reply_to_message_id = NULL WHERE school_id IN (${placeholders})`,
-        `UPDATE teacher_profiles SET profile_media_asset_id = NULL WHERE school_id IN (${placeholders})`
+        `UPDATE teacher_profiles SET profile_media_asset_id = NULL WHERE school_id IN (${placeholders})`,
+        `UPDATE student_profiles SET profile_media_asset_id = NULL WHERE school_id IN (${placeholders})`
     ];
     for (const sql of nullifyStatements) {
         await executeMutation(sql, ids);
@@ -305,6 +306,8 @@ export async function cleanupSchoolsByIds(schoolIds) {
         "teacher_resource_collection_items",
         "teacher_resource_collections",
         "resource_review_requests",
+        "student_lesson_progress_events",
+        "student_lesson_progress",
         "lesson_block_resource_refs",
         "slide_element_media_refs",
         "lesson_block_media_refs",
@@ -329,6 +332,7 @@ export async function cleanupSchoolsByIds(schoolIds) {
         "curriculum_chapters",
         "curriculum_units",
         "student_enrollments",
+        "student_profile_audit",
         "student_profiles",
         "teacher_subject_assignments",
         "teacher_assignments",
