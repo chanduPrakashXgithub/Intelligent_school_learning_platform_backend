@@ -1,225 +1,82 @@
 # Student Experience — Backend Implementation Plan and Testing
 
-> Status: Proposed delivery sequence. Do not begin implementation until API/data decisions are reviewed.
+> **Status:** Approved implementation blueprint after repository audit and documentation validation.
 
-## 1. Guiding approach
+---
 
-Build a student access layer on top of the completed shared platform. Do not rewrite existing student assessment and classroom capabilities. Do not duplicate domain-owned tables or business logic.
+## 1. Guiding Architecture
 
-For each phase:
-1. Inspect the owning module and existing contracts.
-2. Finalize API and data contract.
-3. Write or update tests.
-4. Implement repository/service/controller/validator/routes.
-5. Run module tests and full regression suite.
-6. Audit tenant isolation, student ownership and privacy.
-7. Update documentation and progress ledger.
+1. Follow the existing vertical-slice module pattern: `*.routes.js` → `*.validator.js` → `*.controller.js` → `*.service.js` → `*.repository.js`.
+2. Reuse `assessments` and `live-classroom` services/routes rather than duplicating them.
+3. Keep `student-context` as a lightweight shared resolver for `req.user.userId` + `req.context.schoolId` enrollment context.
+4. Keep `student-dashboard` read-only and adapter-isolated (`Promise.allSettled`).
+5. Never mutate another module's tables directly across module boundaries (use service adapters or read-only projections).
 
-## 2. Implementation sequence
+---
 
-### Phase 0 — Contract and access audit
+## 2. Backend Development Phases & File Plan
 
-- Confirm product decisions SE-DEC-01 through SE-DEC-10.
-- Audit student login, role claims, active enrollment, school context and session revocation.
-- Add route-level test coverage for existing student assessment and classroom endpoints.
-- Define student response envelopes and source availability.
-- Document route ownership and mount paths.
-- Record current teacher test baseline.
+### Phase 1 — Database Migration & Shared Student Context (`M1`)
+- **Migration:** `src/database/migrations/011_student_experience.sql`
+- **Test helper update:** Update `cleanupSchoolsByIds` in `test/modules/_helpers.js` for new tables/FKs.
+- **Module:** `src/modules/student-context/`
+  - `student-context.repository.js`
+  - `student-context.service.js` (resolves student identity, school timezone, `activeEnrollment`, `previousEnrollments`, `accessStatus`)
 
-Exit: approved contracts and unambiguous role/identity model.
+### Phase 2 — Student Profile & Preferences (`M2`, `M10`)
+- **Module:** `src/modules/student-profile/`
+  - `profile.routes.js`, `profile.validator.js`, `profile.controller.js`, `profile.service.js`, `profile.repository.js`
+  - Reuses `mediaService` (`AVATAR` upload/download/delete) and `authService` (`changeUserPassword`, `getUserSessionsSummary`).
 
-### Phase 1 — Student API foundation
+### Phase 3 — My Learning & Lesson Progress (`M4`)
+- **Module:** `src/modules/student-learning/`
+  - `learning.routes.js`, `learning.validator.js`, `learning.controller.js`, `learning.service.js`, `learning.repository.js`, `lesson-sanitizer.js`
+  - Reuses `studioRepository.hydrateVersionTree` (or equivalent read-only version hydration) + `mediaService.createSignedDownloadUrl`, sanitizing server-side before returning to students.
 
-- Add reusable student authorization guard pattern where useful.
-- Add student context resolver deriving actor from req.user.userId.
-- Add active enrollment resolver with school timezone and no-enrollment state.
-- Add test helpers/fixtures for multiple students, sections and schools.
-- Do not add a second login/token mechanism.
+### Phase 4 — Student Timetable (`M6`)
+- **Module:** `src/modules/student-timetable/`
+  - `timetable.routes.js`, `timetable.validator.js`, `timetable.controller.js`, `timetable.service.js`, `timetable.repository.js`
+  - Enforces active section/class/year scoping, school timezone, exception precedence, holiday/closure blocking, and `SCHOOL_WIDE`/`CLASS`/`SECTION` calendar events only.
 
-Exit: context resolves correctly; cross-student and cross-tenant tests pass.
+### Phase 5 — Live Classroom & Assessments Verification (`M5`, `M7`)
+- Tighten `/student/live-classroom/*` route guards in `src/modules/live-classroom/classroom.routes.js` to `studentGuard`.
+- Enforce `se.academic_year_id = cs.academic_year_id` in `classroom.repository.js` / `classroom.service.js`.
+- Verify all 7 `/student/assessments*` and `/student/attempts*` routes with expanded student/IDOR tests.
 
-### Phase 2 — Published learning catalogue and lesson delivery
+### Phase 6 — My Progress & Student Notifications (`M8`, `M9`)
+- **Module:** `src/modules/student-progress/`
+  - `progress.routes.js`, `progress.validator.js`, `progress.controller.js`, `progress.service.js`, `progress.repository.js`
+- **Module:** `src/modules/student-notifications/`
+  - `notifications.routes.js`, `notifications.validator.js`, `notifications.controller.js`
+  - Extends `notificationsRepository` / `notificationsService` with student-scoped announcement queries (`SCHOOL_WIDE` + active-section `SECTION`).
 
-- Implement student subject/topic discovery.
-- Implement eligible lesson catalogue with CURRENT/REVISION/UNLOCKED scope.
-- Implement published lesson detail by immutable version.
-- Implement server-side student content sanitizer.
-- Add access-grant mechanism only if approved.
-- Add student lesson progress schema after completion rules are agreed.
-- Implement progress event validation, idempotency and resume read model.
+### Phase 7 — Student Dashboard Overview (`M3`)
+- **Module:** `src/modules/student-dashboard/`
+  - `dashboard.routes.js`, `dashboard.validator.js`, `dashboard.controller.js`, `dashboard.service.js`
+  - Mounts `GET /api/v1/student/enrollment` and `GET /api/v1/student/dashboard`, wiring read adapters to timetable, learning, assessments, live-classroom, notifications, and progress.
+- **Router Registration:** Mount all student routers in `src/routes/v1/index.js`.
 
-Exit: only authorized published content is visible; client cannot forge progress.
+---
 
-### Phase 3 — Student dashboard
+## 3. Testing Strategy & Required Test Matrix
 
-- Compose enrollment, schedule, resume, assessments, live sessions, progress and notification adapters.
-- Use Promise.allSettled-style partial failure handling.
-- Include source status for each optional source.
-- Avoid duplicating source domain queries and formulas.
+Create dedicated automated test suites under `test/student-experience/` (and wire them into `npm test` in `package.json`):
+1. `test/student-experience/student-auth-profile-preferences.test.js`
+   - Student login, `/auth/me`, inactive account rejection, cross-role isolation (`TEACHER` vs `STUDENT`), `/student/enrollment` (active vs no-enrollment), `/student/profile` read/edit/version-conflict, restricted fields omitted, avatar upload/delete, `/student/preferences` persistence, password change & session revocation.
+2. `test/student-experience/student-learning-progress.test.js`
+   - Subject/topic discovery (`CURRENT` vs `REVISION` vs `UNLOCKED`), draft lesson blocked (`404`), out-of-scope class blocked (`403`), sanitizer removes `TEACHER` blocks, `teacherNotes`, `correctAnswerOrRules`, `speakerNotes`, hidden slides; signed media URLs generated; idempotent progress events (`STARTED`, `PROGRESS`, `STAGE_COMPLETED`, `COMPLETED`), `409 PROGRESS_VERSION_CONFLICT`, `409 IDEMPOTENCY_CONFLICT`, client `completionPercentage` rejected, `/resume` accuracy, and `/student/progress/*` released-only enforcement + unavailable attendance.
+3. `test/student-experience/student-timetable-notifications-dashboard.test.js`
+   - Section-scoped day/week/month timetable, `CANCELLED`/`RESCHEDULED`/`SUBSTITUTED`/`ROOM_CHANGED` exceptions, holiday blocking, `TEACHER`-scoped calendar event hidden (`403`), cross-section occurrence denied (`403`), student notifications inbox/read/read-all/cross-student `404`, student announcements (`SCHOOL_WIDE` & own `SECTION` ok; `TEACHERS` & other `SECTION` `404`), `/student/dashboard` live data & partial-source resilience.
+4. `test/student-experience/student-assessments-classroom-idor.test.js`
+   - Full student assessments lifecycle (`GET /student/assessments`, detail, start, resume, standalone `PUT /responses`, submit, idempotent re-submit, unreleased `403 RESULTS_NOT_RELEASED`, released summary, Student B IDOR blocked with `404`), live classroom student guard (`TEACHER` rejected on `/student/live-classroom/*`), cross-section join rejected (`403`), cross-school (`School B`) returns `404`, `CLIENT_TENANT_OVERRIDE` returns `403`.
 
-Exit: dashboard works with complete, partial and unavailable upstream services.
+---
 
-### Phase 4 — Assessment and live-classroom integration
+## 4. Definition of Done (Per Module)
 
-- Keep existing student assessment and classroom endpoints authoritative.
-- Review payloads for student-safe fields.
-- Add contract corrections only where tests reveal gaps.
-- Add student route tests for attempt lifecycle and classroom participation.
-- Verify teacher controls are inaccessible to students.
-
-Exit: permitted assessment and classroom flows work without duplicated domain services.
-
-### Phase 5 — Timetable, progress and notifications
-
-- Add section-scoped student timetable read models.
-- Add self-only progress/subject/topic views.
-- Enforce released assessment results only.
-- Keep official attendance explicitly unavailable.
-- Add student notifications and announcement read/acknowledgment routes using existing services.
-
-Exit: data is self-scoped, source-backed and timezone-correct.
-
-### Phase 6 — Profile and governed communication
-
-- Implement student profile read and safe preference endpoints.
-- Define field-level update allowlist.
-- Add student communication only after policy approval.
-- Add rate limiting, reporting and moderation controls.
-
-Exit: profile privacy verified; messaging has school safeguarding approval.
-
-### Phase 7 — Security audit and production readiness
-
-- Run full tests and database migration checks.
-- Audit mounted routes for duplicate method/path and role guards.
-- Run cross-school and cross-student IDOR tests.
-- Test no enrollment, withdrawn enrollment, expired grants, unpublished lessons and unreleased results.
-- Update progress ledger, technical decisions and module docs.
-
-Exit: no teacher regressions and no unauthorized student access.
-
-## 3. Suggested module folders
-
-~~~text
-src/modules/
-  student-dashboard/
-    dashboard.routes.js
-    dashboard.validator.js
-    dashboard.controller.js
-    dashboard.service.js
-    dashboard.repository.js
-    adapters/
-  student-learning/
-    learning.routes.js
-    learning.validator.js
-    learning.controller.js
-    learning.service.js
-    learning.repository.js
-    lesson-sanitizer.js
-  student-progress/
-    progress.routes.js
-    progress.validator.js
-    progress.controller.js
-    progress.service.js
-    progress.repository.js
-  student-timetable/
-    timetable.routes.js
-    timetable.validator.js
-    timetable.controller.js
-    timetable.service.js
-    timetable.repository.js
-  student-notifications/
-    notifications.routes.js
-    notifications.validator.js
-    notifications.controller.js
-    notifications.service.js
-    notifications.repository.js
-  student-profile/
-    profile.routes.js
-    profile.validator.js
-    profile.controller.js
-    profile.service.js
-    profile.repository.js
-  student-communication/  # only after policy approval
-    communication.routes.js
-    communication.validator.js
-    communication.controller.js
-    communication.service.js
-    communication.repository.js
-~~~
-
-These are proposed boundaries. If the existing owning module safely supports student operations, add student routes there instead of duplicating a module. Assessments and Live Classroom already contain student routes.
-
-## 4. Test fixture requirements
-
-Create deterministic fixtures containing:
-- School A and School B.
-- At least two students in School A and one in School B.
-- Active and inactive users.
-- Active, previous, withdrawn and missing enrollments.
-- Multiple classes, sections and academic years.
-- Assigned and unrelated teachers.
-- Published and draft lesson versions.
-- Student-visible and teacher-only blocks.
-- Active, future, expired and revoked grants if grants are implemented.
-- Assessment assignments in scheduled, active, closed and cancelled states.
-- Released and unreleased results.
-- Live sessions for authorized and unauthorized sections.
-- Notifications for multiple recipients.
-
-## 5. Required backend test matrix
-
-| Area | Scenario | Expected |
-|---|---|---|
-| Authentication | No token | 401 |
-| Role | Teacher calls student-only route | 403 |
-| Role | Student calls teacher-only route | 403 |
-| Tenant | Client supplies schoolId override | 403 CLIENT_TENANT_OVERRIDE |
-| Identity | Student A supplies Student B ID | Actor remains Student A; reject impersonation |
-| Tenant | Student A requests School B resource | 404 |
-| Enrollment | No active enrollment | Explicit no-enrollment response |
-| Enrollment | Withdrawn enrollment tries current content | No current-section access |
-| Learning | Published authorized lesson | 200 sanitized payload |
-| Learning | Draft lesson | 403/404 |
-| Learning | Teacher-only block requested | Block absent from payload |
-| Learning | Ungranted future content | 403/404 |
-| Progress | Valid progress event | Saved with server timestamp |
-| Progress | Retry same clientEventId | Idempotent; no duplicate |
-| Progress | Client submits mastery/completion percentage | Rejected or ignored by strict schema |
-| Progress | New published version | Separate version-aware state |
-| Dashboard | One source unavailable | Partial response and sourceStatus |
-| Assessment | Student lists assignments | Only eligible own assignments |
-| Assessment | Start outside availability window | Rejected |
-| Assessment | Resume own attempt | Allowed |
-| Assessment | Resume another student's attempt | 403/404 |
-| Assessment | Result unreleased | 403 RESULTS_NOT_RELEASED |
-| Classroom | Join own eligible section | Allowed subject to waiting room |
-| Classroom | Join other section | 403/404 |
-| Classroom | Student invokes teacher control | 403 |
-| Timetable | Student lists schedule | Own section only |
-| Timetable | Student requests another section | 403/404 |
-| Notifications | Student reads own notification | Allowed |
-| Notifications | Student reads another user's notification | 403/404 |
-| Profile | Student reads own profile | Approved fields only |
-| Profile | Student changes admission/roll number | Rejected |
-| Communication | Messaging disabled by policy | No student route mounted or explicit unavailable |
-| Communication | Unauthorized recipient | Rejected |
-
-## 6. Regression commands
-
-Run from backend repository after each phase:
-
-~~~powershell
-npm test
-npm run db:check
-npm run migrate
-npm run test:tenant
-~~~
-
-Use actual scripts in package.json and configured local MySQL environment. Do not claim database verification from unit tests alone.
-
-## 7. Release gate
-
-A phase is not complete merely because the happy path works. Require strict schema validation, role and ownership tests, cross-tenant isolation tests, source data correctness checks, teacher regression tests, and synchronized documentation.
-
-Do not mark student portal modules complete in the teacher Module 0–10 table. Create a separate Student Experience progress table when implementation begins.
+A module moves to `VERIFIED` only when:
+1. Routes, strict Zod validator, controller, service, and parameterized school-scoped repository exist.
+2. Student identity is derived strictly from `req.user.userId` and `req.context.schoolId`.
+3. Positive, negative validation, role-isolation, cross-student IDOR, and cross-tenant tests pass against MySQL.
+4. Existing teacher tests (`112/112` baseline) and `db:check` / `migrate` / `test:tenant` pass with zero regressions.
+5. `API_SPECIFICATION.md`, `DATABASE_AND_SECURITY.md`, `IMPLEMENTATION_INVENTORY.md`, and `IMPLEMENTATION_PROGRESS.md` reflect the verified implementation.

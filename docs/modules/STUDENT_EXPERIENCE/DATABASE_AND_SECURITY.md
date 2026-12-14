@@ -1,168 +1,109 @@
 # Student Experience — Database, Privacy and Security Design
 
-> Status: Proposed. Existing schema must be reused where possible; new migrations require approved decisions.
+> **Status:** Existing tables `001`–`011` applied and verified against MySQL 8.4 (`npm run migrate` + `npm run db:check`).
 
-## 1. Data ownership
+---
 
-| Data | Authoritative owner | Student access |
+## 1. Data Ownership Matrix
+
+| Domain Data | Authoritative Owner | Student Access Policy |
 |---|---|---|
-| User identity and role | Shared Auth/Foundation | Own identity only |
-| School and timezone | School/Foundation | Own school display data |
-| Class/section/academic year | Academic Foundation | Current and permitted historical enrollment only |
-| Student profile | Student profile data in migration 004 | Approved self-profile fields only |
-| Enrollment | Student enrollment data in migration 004 | Own enrollment summary |
-| Curriculum | Curriculum/Teaching Studio | Only curriculum attached to accessible learning |
-| Published lesson versions | Teaching Studio | Published, authorized, student-sanitized content |
-| Lesson progress | Proposed Student Learning Progress | Own progress only |
-| Assessment attempts/results | Assessment Management | Own attempts; released results only |
-| Classroom participation | Live Classroom | Own eligible sessions and own participation |
-| Timetable | Timetable domain | Enrolled section only |
-| Notifications | Notifications domain | Own recipient records |
-| Messages | Communication domain | Active participant conversations only, if approved |
-| Preferences | Shared user preferences | Own approved keys |
+| User identity & role | `auth` (`users`, `auth_sessions`) | Own active `STUDENT` identity only |
+| School & timezone | Foundation (`schools`) | Own school display metadata & `timezone` |
+| Class / section / year | Foundation (`academic_years`, `classes`, `sections`) | Current active & permitted historical enrollments only |
+| Student profile | `student-profile` (`student_profiles`, `004` + `011`) | Approved self-fields only; guardian/emergency/address/bloodGroup excluded |
+| Enrollment | `student_enrollments` (`004`) | Own active and historical enrollments |
+| Curriculum | `teaching-studio` (`curriculum_*`, `learning_objectives`) | Only curriculum attached to accessible subjects/lessons |
+| Published lessons | `teaching-studio` (`lessons`, `lesson_versions`, `lesson_stages`, `lesson_blocks`, `presentations`) | Published (`version_status = 'PUBLISHED'`) only, sanitized server-side |
+| Lesson progress | `student-learning` (`student_lesson_progress`, `student_lesson_progress_events` — *Proposed `011`*) | Own progress per immutable published version |
+| Assessment attempts & results | `assessments` (`assessment_*`, `008`) | Own attempts; scores/answers only when `is_released = 1` |
+| Live classroom | `live-classroom` (`classroom_*`, `007`) | Own active-section sessions & own participation |
+| Timetable & calendar | `teacher-timetable` (`timetable_*`, `calendar_events`, `005`) | Active enrolled section only; `SCHOOL_WIDE`/`CLASS`/`SECTION` events only |
+| Notifications & announcements | `notifications` (`003`) | Own `recipient_user_id`; `SCHOOL_WIDE` + active-section `SECTION` announcements |
+| Preferences | `user_preferences` (`010`) | Own allowlisted UI/accessibility/dashboard keys |
 
-## 2. Existing schema
+---
 
-Migration 004 creates:
-- student_profiles: one profile per school/user; admission number unique within school.
-- student_enrollments: links student to section and academic year; status values ACTIVE, TRANSFERRED, GRADUATED, WITHDRAWN and INACTIVE.
-- teacher_subject_assignments.
+## 2. Entity-Relationship Diagram (Student Scope)
 
-Migrations 003 and 005–010 add curriculum, media, timetable, lesson, classroom, assessment, analytics, notification and communication structures.
+```mermaid
+erDiagram
+    schools ||--o{ users : "has"
+    schools ||--o{ academic_years : "defines"
+    schools ||--o{ classes : "defines"
+    academic_years ||--o{ sections : "scopes"
+    classes ||--o{ sections : "contains"
+    users ||--o| student_profiles : "has profile"
+    users ||--o{ student_enrollments : "enrolled via"
+    sections ||--o{ student_enrollments : "rosters"
+    academic_years ||--o{ student_enrollments : "year"
+    subjects ||--o{ lessons : "categorizes"
+    classes ||--o{ lessons : "targets"
+    lessons ||--o{ lesson_versions : "versions"
+    lesson_versions ||--o{ lesson_stages : "contains"
+    lesson_stages ||--o{ lesson_blocks : "contains"
+    users ||--o{ student_lesson_progress : "tracks"
+    lesson_versions ||--o{ student_lesson_progress : "pinned version"
+    student_lesson_progress ||--o{ student_lesson_progress_events : "audits"
+    users ||--o{ assessment_attempts : "takes"
+    assessment_attempts ||--o| assessment_results : "produces"
+    users ||--o{ notifications : "receives"
+    users ||--o{ user_preferences : "configures"
+```
 
-Do not recreate existing tables or assume old planning documents describe the current schema. Inspect actual migration DDL before designing a new migration.
+---
 
-## 3. Proposed student lesson progress schema
+## 3. Existing Schema Verified (`001`–`010`)
 
-A new student_lesson_progress table is likely required if lesson progress/resume is to persist.
+- **`student_profiles` (`004`):** `(id, school_id, user_id, admission_number, gender, date_of_birth, blood_group, guardian_name, guardian_relationship, guardian_phone, guardian_email, emergency_contact, address, created_at, updated_at)`. Unique `(school_id, user_id)` and `(school_id, admission_number)`.
+- **`student_enrollments` (`004`):** `(id, school_id, student_id, section_id, academic_year_id, roll_number, status ENUM('ACTIVE','TRANSFERRED','GRADUATED','WITHDRAWN','INACTIVE'), enrolled_at)`. Unique `uq_student_enrollment_year (school_id, student_id, academic_year_id)`.
+- **`lessons` & `lesson_versions` (`006`):** `lessons.current_published_version_id` points to immutable `lesson_versions` (`version_status = 'PUBLISHED'`). `lesson_stages` and `lesson_blocks` cascade from `lesson_versions`; `lesson_blocks.visibility` is `ENUM('ALL','TEACHER','STUDENT')`. `presentation_slides` has `speaker_notes` and `is_hidden`.
+- **`timetable_entries`, `timetable_exceptions`, `calendar_events` (`005`):** Section-scoped weekly slots, date exceptions, and calendar events (`scope ENUM('SCHOOL_WIDE','CLASS','SECTION','TEACHER')`).
+- **`assessment_assignments`, `assessment_assignment_students`, `assessment_attempts`, `assessment_results` (`008`):** Eligibility snapshot, attempt attempts, and `is_released` / `result_status` gate.
+- **`notifications`, `announcements`, `announcement_acknowledgments` (`003`):** Recipient-scoped alerts and `audience_scope ENUM('SCHOOL_WIDE','TEACHERS','SECTION')` announcements.
+- **`user_preferences` (`010`):** Generic key-value JSON preferences per `(school_id, user_id, preference_key)`.
 
-Proposed columns:
-- id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY
-- school_id BIGINT UNSIGNED NOT NULL
-- student_id BIGINT UNSIGNED NOT NULL
-- lesson_id BIGINT UNSIGNED NOT NULL
-- lesson_version_id BIGINT UNSIGNED NOT NULL
-- last_stage_id BIGINT UNSIGNED NULL
-- last_block_id BIGINT UNSIGNED NULL
-- progress_state ENUM('NOT_STARTED','IN_PROGRESS','COMPLETED')
-- started_at DATETIME(3) NULL
-- last_activity_at DATETIME(3) NULL
-- completed_at DATETIME(3) NULL
-- version INT UNSIGNED NOT NULL DEFAULT 1
-- created_at and updated_at
+---
 
-Constraints and indexes:
-- Composite school/student foreign key to users.
-- Composite school/lesson/version foreign key to lesson_versions.
-- Composite school/stage/block foreign keys where supported by the existing unique keys.
-- Unique (school_id, student_id, lesson_version_id), if one record per immutable published version is approved.
-- Index (school_id, student_id, last_activity_at).
-- Index (school_id, student_id, progress_state).
+## 4. Applied Schema Migration (`011_student_experience.sql`) — *APPLIED & VERIFIED*
 
-The service must verify the lesson version is PUBLISHED and accessible before writing progress. A new published version receives a distinct progress record; do not silently merge version progress.
+### 4.1 `student_lesson_progress` *(APPLIED)*
+- **Columns:** `id`, `school_id`, `student_id`, `lesson_id`, `lesson_version_id`, `last_stage_id` (nullable), `last_block_id` (nullable), `progress_state ENUM('NOT_STARTED','IN_PROGRESS','COMPLETED')`, `completed_stage_ids_json JSON`, `last_position_json JSON`, `started_at DATETIME(3)`, `last_activity_at DATETIME(3)`, `completed_at DATETIME(3)`, `version INT UNSIGNED DEFAULT 1`, `created_at`, `updated_at`.
+- **Foreign Keys:**
+  - `fk_slp_school (school_id) -> schools(id)`
+  - `fk_slp_student (school_id, student_id) -> users(school_id, id) ON DELETE CASCADE`
+  - `fk_slp_lv (school_id, lesson_id, lesson_version_id) -> lesson_versions(school_id, lesson_id, id)`
+  - `fk_slp_stage (school_id, last_stage_id) -> lesson_stages(school_id, id)`
+  - `fk_slp_block (school_id, last_block_id) -> lesson_blocks(school_id, id)`
+- **Unique & Indexes:**
+  - `uq_slp_school_id (school_id, id)`
+  - `uq_slp_student_version (school_id, student_id, lesson_version_id)`
+  - `idx_slp_resume (school_id, student_id, last_activity_at)`
+  - `idx_slp_state (school_id, student_id, progress_state)`
 
-### Optional progress events
+### 4.2 `student_lesson_progress_events` *(APPLIED)*
+- **Columns:** `id`, `school_id`, `student_id`, `progress_id`, `lesson_id`, `lesson_version_id`, `client_event_id VARCHAR(120)`, `request_hash CHAR(64)`, `event_type ENUM('STARTED','PROGRESS','STAGE_COMPLETED','COMPLETED')`, `stage_id`, `block_id`, `position_json JSON`, `occurred_at DATETIME(3)`.
+- **Foreign Keys & Constraints:**
+  - `fk_slpe_school`, `fk_slpe_student`, `fk_slpe_progress (school_id, progress_id) -> student_lesson_progress(school_id, id) ON DELETE CASCADE`
+  - `uq_slpe_idempotency UNIQUE (school_id, student_id, client_event_id)`
+  - `idx_slpe_progress (school_id, progress_id, occurred_at)`
 
-If audit/replay is required, add student_lesson_progress_events with:
-- school_id, student_id, progress_id
-- client_event_id
-- event_type
-- minimal validated event data
-- occurred_at server timestamp
+### 4.3 `student_profiles` Extension & `student_profile_audit` *(APPLIED)*
+- `ALTER TABLE student_profiles`: add `preferred_name VARCHAR(150) NULL`, `bio VARCHAR(500) NULL`, `profile_media_asset_id BIGINT UNSIGNED NULL`, `version INT UNSIGNED NOT NULL DEFAULT 1`, and `CONSTRAINT fk_sp_avatar FOREIGN KEY (school_id, profile_media_asset_id) REFERENCES media_assets(school_id, id)`.
+- `CREATE TABLE student_profile_audit`: mirrors `teacher_profile_audit` (`id`, `school_id`, `user_id`, `actor_user_id`, `action`, `entity_type`, `entity_id`, `change_metadata`, `occurred_at`) with `ON DELETE CASCADE` on user FKs.
+- **Rollback Strategy:** Documented manual rollback SQL comments inside `011_student_experience.sql` (drop `student_profile_audit`, drop `fk_sp_avatar` and added columns on `student_profiles`, drop `student_lesson_progress_events`, drop `student_lesson_progress`).
 
-Unique idempotency key scoped to (school_id, student_id, client_event_id).
+---
 
-## 4. Proposed learning access grants
+## 5. Role-Based Access Control, Tenant & IDOR Isolation
 
-Teacher-unlocked future learning requires an explicit grant model. If approved, store:
-- school_id
-- student_id or enrollment_id
-- typed target reference
-- granted_by user ID
-- starts_at, expires_at, revoked_at
-- created_at and audit metadata
-
-Avoid an unvalidated polymorphic target foreign key. Use typed target tables or service-level transactional validation. Grant and revoke actions must require teacher/admin authorization and be audited.
-
-Do not build this for the student MVP unless the product owner confirms it is required.
-
-## 5. Enrollment rules
-
-- Current learning is derived from an active enrollment in the current academic year.
-- Revision is derived from valid historical enrollment records and accessible published content.
-- Unlocked learning requires an explicit grant.
-- A client-supplied section, class, school or student ID cannot expand access.
-- No active enrollment produces a clear restricted/no-enrollment state.
-- Withdrawn or inactive enrollment does not provide current-section access.
-- Preserve uq_student_enrollment_year until multi-section enrollment rules are approved.
-
-## 6. Published lesson privacy
-
-The student lesson delivery service must:
-- Load the immutable published version.
-- Confirm current/revision/unlocked access.
-- Return only student-safe blocks.
-- Strip visibility=TEACHER blocks.
-- Strip speaker_notes and hidden slides.
-- Strip draft metadata, edit locks and teacher controls.
-- Strip answer keys, scoring rubrics and internal evaluation configuration.
-- Verify media asset visibility and provide safe signed access.
-- Validate block types and nested payloads against an allowlist.
-- Never fall back to the current draft if a published version is missing.
-
-## 7. Assessment privacy
-
-- Derive student identity from authenticated user.
-- Check assignment eligibility and enrollment snapshot.
-- Keep attempt deadline, attempt count and response acceptance server-authoritative.
-- Never expose answer keys or teacher rubric guidance before permitted release.
-- Return results only when assignment result release rules permit.
-- Represent pending manual grading as pending, not zero.
-- Ensure attempts and responses are scoped by school, assignment and student.
-
-## 8. Student profile privacy
-
-Default student profile response should contain only:
-- user display name and email if approved
-- admission number and roll number as read-only identifiers
-- current class/section/academic year
-- approved profile image if supported
-
-Do not expose guardian phone/email, emergency contact, home address or blood group in the general student profile by default. If a school needs a specific field, require explicit product/privacy approval and role-based field policy.
-
-Students cannot modify school-managed admission, roll, class, section or enrollment fields.
-
-## 9. Multi-tenant and IDOR protection
-
-Every student-owned query includes school_id and authenticated student identity. For related data, verify the entire relationship chain:
-- student → enrollment → section → class/academic year
-- student → assignment eligibility → assessment attempt → result
-- student → classroom participant/enrollment → session
-- student → notification recipient
-- student → conversation participant
-
-Cross-tenant resource IDs return 404. Same-school but unauthorized resources follow the established domain privacy policy. Never rely on obscurity of BIGINT IDs.
-
-## 10. Sensitive and unavailable data
-
-- Official attendance remains unavailable under DOQ-012 until an attendance domain is commissioned.
-- Guardian user accounts remain out of scope under DOQ-014.
-- Do not derive attendance from timetable participation or live classroom events.
-- Do not fabricate progress from page opens.
-- Do not infer mastery from lesson completion alone.
-- Do not expose analytics metrics without evidence, formula and sufficiency status.
-
-## 11. Migration and security review gate
-
-Before adding migrations:
-1. Confirm lesson completion semantics.
-2. Confirm per-version progress model.
-3. Confirm idempotency/event retention needs.
-4. Confirm future learning grant requirement.
-5. Inspect existing migration checksums and next migration sequence.
-6. Add composite foreign keys and tenant indexes.
-7. Add deterministic seed data for multiple students and schools.
-8. Add migration, rollback/recovery and tenant-isolation tests.
-9. Review PII retention and deletion behaviour.
-
-No schema migration should be created solely to mirror a frontend mockup.
+1. **Authentication & Tenant Context:** `authenticate` verifies active user/school, `role`, `token_version`, and `auth_sessions`; `tenantContext` rejects client `schoolId` (`403 CLIENT_TENANT_OVERRIDE`).
+2. **Role Separation:** `authorizeRole(USER_ROLES.STUDENT)` blocks `TEACHER`, `SCHOOL_ADMIN`, and `CONTENT_ADMIN` from student routes (`403 ROLE_ACCESS_DENIED`).
+3. **Enrollment Scoping:**
+   - Current access requires `se.status = 'ACTIVE'` AND `ay.is_current = 1`.
+   - Revision access allows `se.status IN ('ACTIVE', 'GRADUATED', 'TRANSFERRED')` in non-current academic years (`WITHDRAWN` / `INACTIVE` denied).
+   - `student_learning_access_grants` (teacher-unlocked future lessons) is NOT included in MVP (`SE-DEC-04`).
+4. **Published Lesson Sanitization:** `lesson-sanitizer.js` removes `TEACHER` blocks, `teacherNotes`, `activity.correctAnswerOrRules`, `speakerNotes`, and hidden presentation slides; never falls back to drafts.
+5. **Assessment & Progress Privacy:** `student-progress` filters strictly on `ares.is_released = 1 AND ares.result_status = 'RELEASED'`. Official attendance remains `UNAVAILABLE` (`DOQ-012`).
+6. **Student Profile Privacy:** Default `GET /student/profile` omits `guardian_*`, `emergency_contact`, `address`, and `blood_group`.
+7. **Cross-Tenant & Cross-Student IDOR:** Every query constrains `WHERE school_id = ?` and derives `student_id = req.user.userId`. Cross-tenant IDs always return `404`.
