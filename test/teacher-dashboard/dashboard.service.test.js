@@ -2,13 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { NotFoundError } from "../../src/core/errors/not-found.error.js";
-import { createDashboardService } from "../../src/modules/teacher-dashboard/dashboard.service.js";
+import { createDashboardService } from "../../src/modules/teacher/services/teacher-dashboard.service.js";
 import {
     getSchoolDate,
     addDaysIsoDate,
     resolveSafeTimezone,
     buildPaginationMeta
-} from "../../src/modules/teacher-dashboard/dashboard.helpers.js";
+} from "../../src/modules/teacher/utils/teacher-dashboard.helpers.js";
 
 const unavailable = {
     status: "UNAVAILABLE",

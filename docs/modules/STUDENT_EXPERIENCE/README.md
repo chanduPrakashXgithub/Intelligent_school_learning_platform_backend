@@ -1,6 +1,6 @@
 # Student Experience — Backend Specification
 
-> **Status:** Student Experience Backend Modules M1–M10 implemented and verified (`128/128` automated tests passing); M11 Communication remains policy-gated/deferred.  
+> **Status:** Student Experience Backend Modules M1–M10 implemented and verified (`131/131` automated tests passing across 22 suites); M11 Communication remains policy-gated/deferred.  
 > **Related Frontend Specification:** `School_e_platform/docs/implementation/student-interface/` (on branch `docs/student-experience-2026-12-14`)  
 > **Related Frontend Foundation:** `School_e_platform/frontend/src/` (on branch `feature/student-portal-phase-1`)
 
@@ -69,17 +69,14 @@ src/
   middlewares/        # authenticate, authorize, tenant-context, validate, rate-limit, error-handler
   modules/
     auth/             # Shared auth (TEACHER, STUDENT, SCHOOL_ADMIN, CONTENT_ADMIN)
-    assessments/      # Existing student assessment routes & service
-    live-classroom/   # Existing student live classroom routes & service
-    notifications/    # Existing notification service & repository (extended for student announcements)
+    assessments/      # Shared assessment engine & teacher/admin routes
+    live-classroom/   # Shared live session engine & teacher/participant routes
+    notifications/    # Shared notification/announcement engine & teacher/admin routes
     media/            # Shared media upload & signed GET download
-    student-context/  # Shared student identity & enrollment resolver (implemented)
-    student-dashboard/# Student enrollment & dashboard aggregation (implemented)
-    student-learning/ # Published lesson catalogue, sanitizer & progress (implemented)
-    student-timetable/# Section-scoped timetable & calendar read models (implemented)
-    student-progress/ # Self-only released assessment & learning progress (implemented)
-    student-notifications/ # Student notification & announcement routes (implemented)
-    student-profile/  # Safe student profile, avatar & preferences (implemented)
+    classes/          # Shared foundational class/section lookup routes
+    health/           # Shared health endpoint
+    teacher/          # Separated Teacher Module (index.js, routes, controllers, services, validators, repositories, adapters, utils)
+    student/          # Separated Student Module (index.js, routes, controllers, services, validators, repositories, utils)
 ```
 
 ---
@@ -133,6 +130,10 @@ npm run test:tenant
 
 | Document | Purpose |
 |---|---|
+| [STUDENT_MODULE_BACKEND_COMPLETION.md](./STUDENT_MODULE_BACKEND_COMPLETION.md) | Authoritative Student Module completion, API & frontend integration guide |
+| [BACKEND_COMPLETION_AUDIT.md](./BACKEND_COMPLETION_AUDIT.md) | Feature-by-feature completion audit & gap closure verification |
+| [FRONTEND_BACKEND_MAPPING.md](./FRONTEND_BACKEND_MAPPING.md) | Screen-to-endpoint-to-service-to-database mapping matrix |
+| [BACKEND_MODULE_STRUCTURE.md](../../architecture/BACKEND_MODULE_STRUCTURE.md) | Separated Teacher / Student / Shared backend folder & import architecture |
 | [IMPLEMENTATION_INVENTORY.md](./IMPLEMENTATION_INVENTORY.md) | Verified module-by-module status inventory & frontend-to-backend mapping |
 | [PRODUCT_AND_MODULE_REQUIREMENTS.md](./PRODUCT_AND_MODULE_REQUIREMENTS.md) | Complete functional, UX, empty/loading/error, permission & acceptance specs per module |
 | [API_SPECIFICATION.md](./API_SPECIFICATION.md) | Complete REST API contracts, Zod schemas, envelopes, pagination & error codes |

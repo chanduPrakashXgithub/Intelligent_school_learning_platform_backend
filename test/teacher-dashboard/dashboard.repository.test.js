@@ -7,7 +7,7 @@ import {
     getTeacherProfileAndSchool,
     getActiveAcademicYear,
     getTeacherAssignedSections
-} from "../../src/modules/teacher-dashboard/dashboard.repository.js";
+} from "../../src/modules/teacher/repositories/teacher-dashboard.repository.js";
 
 test("Teacher Dashboard MySQL Repository Integration Suite", async (t) => {
     let tempSchoolId = null;

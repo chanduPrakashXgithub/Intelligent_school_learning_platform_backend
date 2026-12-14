@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { executeMutation } from "../../src/core/database/query.js";
 import { getIsoWeekday, getSchoolDate } from "../../src/core/utils/date-timezone.js";
-import { createStudentDashboardService } from "../../src/modules/student-dashboard/dashboard.service.js";
+import { createStudentDashboardService } from "../../src/modules/student/services/student-dashboard.service.js";
 import {
     createSchoolSandbox,
     loginViaApi,
@@ -293,6 +293,7 @@ test("Student Timetable, Notifications, Announcements & Dashboard Aggregation Su
         assert.equal(dashRes.status, 200);
         const dash = dashRes.json.data;
         assert.equal(dash.accessStatus, "ACTIVE_ENROLLMENT");
+        assert.ok(Array.isArray(dash.enrolledSubjects));
         assert.equal(dash.todayClasses.length, 1);
         assert.equal(dash.sources.timetable, "AVAILABLE");
         assert.equal(dash.sources.learning, "AVAILABLE");
@@ -319,6 +320,7 @@ test("Student Timetable, Notifications, Announcements & Dashboard Aggregation Su
                 getTodaySchedule: async () => [{ scheduleId: "1" }],
                 getUpcomingSchedule: async () => [],
                 getContinueLearning: async () => { throw new Error("Learning DB down"); },
+                getEnrolledSubjects: async () => { throw new Error("Subjects DB down"); },
                 getAssessments: async () => ({ items: [] }),
                 getLiveSessions: async () => ({ sessions: [] }),
                 getNotifications: async () => ({ items: [], unreadCount: 0 }),
@@ -330,6 +332,7 @@ test("Student Timetable, Notifications, Announcements & Dashboard Aggregation Su
         assert.equal(partial.sources.timetable, "AVAILABLE");
         assert.equal(partial.sources.learning, "UNAVAILABLE");
         assert.equal(partial.sources.progress, "UNAVAILABLE");
+        assert.deepEqual(partial.enrolledSubjects, []);
         assert.equal(partial.continueLearning, null);
         assert.equal(partial.progressSummary.releasedAssessmentsAverage, null);
         assert.equal(partial.progressSummary.completedLessonsCount, null);

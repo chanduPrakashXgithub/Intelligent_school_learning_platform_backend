@@ -228,6 +228,30 @@ test("Student My Learning, Sanitizer, Idempotent Lesson Progress & Released-Only
         );
         assert.equal(topicsRes.status, 200);
         assert.ok(topicsRes.json.data.topics.some((tp) => tp.topicId === sandbox.curriculum.topicId));
+        assert.ok(Array.isArray(topicsRes.json.data.chapters));
+        assert.ok(topicsRes.json.data.chapters.some((ch) => ch.chapterId === sandbox.curriculum.chapterId));
+
+        const chaptersRes = await requestJson(
+            server.baseUrl,
+            `/api/v1/student/learning/subjects/${sandbox.subject1Id}/chapters`,
+            { token: student1Token }
+        );
+        assert.equal(chaptersRes.status, 200);
+        assert.equal(chaptersRes.json.data.subject.subjectId, sandbox.subject1Id);
+        assert.ok(chaptersRes.json.data.chapters.some((ch) =>
+            ch.chapterId === sandbox.curriculum.chapterId
+            && ch.publishedLessonCount >= 1
+            && Array.isArray(ch.topics)
+            && ch.topics.some((tp) => tp.topicId === sandbox.curriculum.topicId)
+        ));
+
+        // Out-of-scope subject chapters denied for student1
+        const sciChaptersRes = await requestJson(
+            server.baseUrl,
+            `/api/v1/student/learning/subjects/${sandbox.subject2Id}/chapters`,
+            { token: student1Token }
+        );
+        assert.equal(sciChaptersRes.status, 403);
 
         // Unlocked scope returns empty list in MVP
         const unlockedRes = await requestJson(

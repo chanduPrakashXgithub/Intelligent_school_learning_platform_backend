@@ -46,15 +46,11 @@ export function createLiveClassroomRouter(controller = liveClassroomController, 
     const studentGuard = [auth, tenant, authorizeStudent];
     const participantGuard = [auth, tenant, authorizeTeacherOrStudent];
 
-    // Reconciled routes supporting both /teacher/live-classroom/* and /live-classroom/* and /student/live-classroom/*
+    // Reconciled routes supporting /teacher/live-classroom/* and /live-classroom/* (/student/live-classroom/* is mounted in student module)
     router.get("/teacher/live-classroom/launch-options", ...teacherGuard, controller.getLaunchOptions);
     router.get("/teacher/live-classroom/sessions", ...teacherGuard, validate(listSessionsSchema), controller.listSessions);
     router.get("/teacher/live-classroom/sessions/history", ...teacherGuard, validate(listSessionsSchema), controller.listSessions);
     router.post("/teacher/live-classroom/sessions", ...teacherGuard, validate(createSessionSchema), controller.createSession);
-
-    router.get("/student/live-classroom/sessions", ...studentGuard, validate(listSessionsSchema), controller.listSessions);
-    router.post("/student/live-classroom/sessions/:sessionId/join", ...studentGuard, validate(sessionIdParamSchema), controller.joinSession);
-    router.get("/student/live-classroom/sessions/:sessionId/summary", ...studentGuard, validate(sessionIdParamSchema), controller.getSessionSummary);
 
     router.get("/live-classroom/sessions", ...participantGuard, validate(listSessionsSchema), controller.listSessions);
     router.post("/live-classroom/sessions", ...teacherGuard, validate(createSessionSchema), controller.createSession);

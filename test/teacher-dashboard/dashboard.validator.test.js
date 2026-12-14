@@ -8,7 +8,7 @@ import {
     upcomingQuerySchema,
     pendingWorkQuerySchema,
     alertsQuerySchema
-} from "../../src/modules/teacher-dashboard/dashboard.validator.js";
+} from "../../src/modules/teacher/validators/teacher-dashboard.validator.js";
 
 const emptyRequest = {
     body: {},

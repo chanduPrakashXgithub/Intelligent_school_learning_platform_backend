@@ -1,7 +1,8 @@
 # Module 1 — Teacher Dashboard: Backend Architecture & Service Design
 
 > **Document Status**: Authoritative Architecture Specification  
-> **Pattern**: Read-Oriented Aggregation Layer (Modular Monolith)
+> **Pattern**: Read-Oriented Aggregation Layer (Modular Monolith)  
+> **Module Location (`src/modules/teacher/`)**: Teacher Dashboard routes, controller, service, validator, repository, helpers, and adapters reside under `src/modules/teacher/` and are exported via `src/modules/teacher/index.js` (see [BACKEND_MODULE_STRUCTURE.md](../../architecture/BACKEND_MODULE_STRUCTURE.md)).
 
 ---
 

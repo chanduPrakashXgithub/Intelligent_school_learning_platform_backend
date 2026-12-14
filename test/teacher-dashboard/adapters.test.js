@@ -6,32 +6,32 @@ import {
     getDailySchedule,
     getUpcomingSchedule,
     getTodayMetrics
-} from "../../src/modules/teacher-dashboard/adapters/timetable.adapter.js";
+} from "../../src/modules/teacher/adapters/timetable.adapter.js";
 
 import {
     getLessonMetrics,
     getRecentDrafts
-} from "../../src/modules/teacher-dashboard/adapters/studio.adapter.js";
+} from "../../src/modules/teacher/adapters/studio.adapter.js";
 
 import {
     getGradingMetrics,
     getPendingGradingTasks
-} from "../../src/modules/teacher-dashboard/adapters/assessment.adapter.js";
+} from "../../src/modules/teacher/adapters/assessment.adapter.js";
 
 import {
     getUnreadCount,
     getRecentAlerts
-} from "../../src/modules/teacher-dashboard/adapters/notification.adapter.js";
+} from "../../src/modules/teacher/adapters/notification.adapter.js";
 
 import {
     getTodaySessionMetrics
-} from "../../src/modules/teacher-dashboard/adapters/classroom.adapter.js";
+} from "../../src/modules/teacher/adapters/classroom.adapter.js";
 
 import {
     DEFAULT_DASHBOARD_PREFERENCES,
     resolveDashboardPreferences,
     validateDashboardPreferences
-} from "../../src/modules/teacher-dashboard/adapters/preferences.adapter.js";
+} from "../../src/modules/teacher/adapters/preferences.adapter.js";
 
 const arrayOperations = [
     ["getDailySchedule", () =>

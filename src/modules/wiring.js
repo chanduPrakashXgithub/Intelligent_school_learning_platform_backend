@@ -1,9 +1,9 @@
-import { teacherClassesService } from "./teacher-classes/classes.service.js";
-import { teacherTimetableService } from "./teacher-timetable/timetable.service.js";
-import { studioService } from "./teaching-studio/studio.service.js";
+import { teacherClassesService } from "./teacher/services/teacher-classes.service.js";
+import { teacherTimetableService } from "./teacher/services/teacher-timetable.service.js";
+import { studioService } from "./teacher/services/teaching-studio.service.js";
 import { liveClassroomService } from "./live-classroom/classroom.service.js";
 import { assessmentsService } from "./assessments/assessments.service.js";
-import { analyticsService } from "./analytics/analytics.service.js";
+import { analyticsService } from "./teacher/services/teacher-analytics.service.js";
 import { notificationsService } from "./notifications/notifications.service.js";
 
 let initialized = false;

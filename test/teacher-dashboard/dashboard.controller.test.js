@@ -9,9 +9,9 @@ import { NotFoundError } from "../../src/core/errors/not-found.error.js";
 import { USER_ROLES } from "../../src/config/constants.js";
 import { tenantContext } from "../../src/middlewares/tenant-context.middleware.js";
 import { authorizeRole } from "../../src/middlewares/authorize.middleware.js";
-import { createDashboardService } from "../../src/modules/teacher-dashboard/dashboard.service.js";
-import { createDashboardController } from "../../src/modules/teacher-dashboard/dashboard.controller.js";
-import { createTeacherDashboardRouter } from "../../src/modules/teacher-dashboard/dashboard.routes.js";
+import { createDashboardService } from "../../src/modules/teacher/services/teacher-dashboard.service.js";
+import { createDashboardController } from "../../src/modules/teacher/controllers/teacher-dashboard.controller.js";
+import { createTeacherDashboardRouter } from "../../src/modules/teacher/routes/teacher-dashboard.routes.js";
 
 test("Teacher Dashboard HTTP Controller & End-to-End Contract Suite (Realistic Datasets & Bug Regressions)", async (t) => {
     let server;

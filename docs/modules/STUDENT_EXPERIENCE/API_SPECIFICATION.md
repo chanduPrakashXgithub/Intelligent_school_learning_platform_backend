@@ -1,6 +1,6 @@
 # Student Experience — API Specification
 
-> **Status:** Implemented and verified API contracts (`128/128` passing tests). Existing vs. Modified vs. Implemented vs. Policy-Gated endpoints are explicitly labelled.  
+> **Status:** Implemented and verified API contracts (`131/131` passing tests across 22 test files; `19/19` Student Experience suites). Existing vs. Modified vs. Implemented vs. Policy-Gated endpoints are explicitly labelled.  
 > **Base Prefix:** `/api/v1`
 
 ---
@@ -32,21 +32,21 @@ Every response adheres to the platform envelope:
 | Category | Status | Notes |
 |---|---|---|
 | Shared Auth (`/auth/*`) | **EXISTING** | Supports `STUDENT` role (`login`, `me`, `change-password`, `logout-all`, `sessions`). |
-| Assessments (`/student/assessments*`, `/student/attempts*`) | **EXISTING** | 7 endpoints already implemented in `src/modules/assessments/`. |
-| Live Classroom (`/student/live-classroom/*`, `/live-classroom/*`) | **MODIFIED (Guard/Query)** | `/student/live-classroom/*` tightened to `STUDENT`-only guard + `academic_year_id` check; contracts unchanged. |
-| Enrollment & Dashboard (`/student/enrollment`, `/student/dashboard`) | **IMPLEMENTED** | Implemented in `student-dashboard` & `student-context`. |
-| My Learning & Progress (`/student/learning/*`) | **IMPLEMENTED** | Implemented in `student-learning`. |
-| Timetable (`/student/timetable/*`) | **IMPLEMENTED** | Implemented in `student-timetable`. |
-| Progress Analytics (`/student/progress/*`) | **IMPLEMENTED** | Implemented in `student-progress`. |
-| Notifications & Announcements (`/student/notifications*`, `/student/announcements*`, `/student/notification-preferences`) | **IMPLEMENTED** | Implemented in `student-notifications`. |
-| Profile, Avatar, Preferences & Security (`/student/profile*`, `/student/preferences`, `/student/account/*`) | **IMPLEMENTED** | Implemented in `student-profile`. |
+| Assessments (`/student/assessments*`, `/student/attempts*`) | **EXISTING (Reorganized Mount)** | 7 endpoints mounted in `src/modules/student/routes/student-assessment.routes.js`, backed by shared `src/modules/assessments/`. |
+| Live Classroom (`/student/live-classroom/*`, `/live-classroom/*`) | **MODIFIED (Guard/Query/Mount)** | `/student/live-classroom/*` mounted in `src/modules/student/routes/student-live-class.routes.js` with `STUDENT`-only guard + `academic_year_id` check. |
+| Enrollment & Dashboard (`/student/enrollment`, `/student/dashboard`) | **IMPLEMENTED** | Implemented in `src/modules/student/` (`student-dashboard.*`, `student-context.*`). |
+| My Learning & Progress (`/student/learning/*`) | **IMPLEMENTED** | Implemented in `src/modules/student/` (`student-learning.*`). |
+| Timetable (`/student/timetable/*`) | **IMPLEMENTED** | Implemented in `src/modules/student/` (`student-timetable.*`). |
+| Progress Analytics (`/student/progress/*`) | **IMPLEMENTED** | Implemented in `src/modules/student/` (`student-progress.*`). |
+| Notifications & Announcements (`/student/notifications*`, `/student/announcements*`, `/student/notification-preferences`) | **IMPLEMENTED** | Implemented in `src/modules/student/` (`student-notification.*`) + shared `notificationsService`. |
+| Profile, Avatar, Preferences & Security (`/student/profile*`, `/student/preferences`, `/student/account/*`) | **IMPLEMENTED** | Profile mounted in `student-profile.routes.js`; preferences & account mounted in `student-preferences.routes.js`. |
 | Communication (`/student/conversations*`, `/student/messages/*`) | **PLANNED / POLICY-GATED** | Not mounted until safeguarding/moderation policy is approved (`SE-DEC-07`). |
 
 ---
 
 ## 3. Existing & Modified Student Endpoints
 
-### 3.1 Assessments *(EXISTING — `src/modules/assessments/`)*
+### 3.1 Assessments *(EXISTING — mounted in `src/modules/student/routes/student-assessment.routes.js`, shared service `src/modules/assessments/`)*
 
 | Method | Path | Role | Purpose |
 |---|---|---|---|
@@ -58,7 +58,7 @@ Every response adheres to the platform envelope:
 | `POST` | `/api/v1/student/attempts/:attemptId/submit` | `STUDENT` | Submit attempt transactionally (supports `Idempotency-Key` header). |
 | `GET` | `/api/v1/student/attempts/:attemptId/summary` | `STUDENT` | Released result summary; returns `403 RESULTS_NOT_RELEASED` if unreleased. |
 
-### 3.2 Live Classroom *(MODIFIED GUARD — `src/modules/live-classroom/`)*
+### 3.2 Live Classroom *(MODIFIED GUARD — mounted in `src/modules/student/routes/student-live-class.routes.js`, shared service `src/modules/live-classroom/`)*
 
 | Method | Path | Role | Modification |
 |---|---|---|---|
@@ -71,7 +71,7 @@ Every response adheres to the platform envelope:
 
 ## 4. New Student Endpoints
 
-### 4.1 Enrollment & Dashboard (`student-dashboard`)
+### 4.1 Enrollment & Dashboard (`src/modules/student/routes/student-dashboard.routes.js`)
 
 #### `GET /api/v1/student/enrollment` *(NEW)*
 - **Auth / Role:** `STUDENT`
@@ -137,6 +137,17 @@ Every response adheres to the platform envelope:
     "sectionName": "A",
     "rollNumber": "14"
   },
+  "enrolledSubjects": [
+    {
+      "subjectId": "1",
+      "name": "Mathematics",
+      "code": "MATH",
+      "publishedLessonCount": 4,
+      "topicCount": 2,
+      "completedLessonsCount": 1,
+      "inProgressLessonsCount": 1
+    }
+  ],
   "todayClasses": [],
   "upcomingClasses": [],
   "continueLearning": {
@@ -179,7 +190,7 @@ Every response adheres to the platform envelope:
 
 ---
 
-### 4.2 My Learning & Lesson Progress (`student-learning`)
+### 4.2 My Learning & Lesson Progress (`src/modules/student/routes/student-learning.routes.js`)
 
 #### `GET /api/v1/student/learning/subjects` *(NEW)*
 - **Query (strict):** `learningScope` (`CURRENT` | `REVISION` | `ALL`, default `CURRENT`)
@@ -187,13 +198,25 @@ Every response adheres to the platform envelope:
   - `accessStatus`: `"ACTIVE_ENROLLMENT"` | `"NO_ACTIVE_ENROLLMENT"`
   - `subjects[]`: `{ subjectId, name, code, publishedLessonCount, topicCount, completedLessonsCount, inProgressLessonsCount }`
 
+#### `GET /api/v1/student/learning/subjects/:subjectId/chapters` *(NEW)*
+- **Controller / Service:** `src/modules/student/controllers/student-learning.controller.js` (`listSubjectChapters`) → `src/modules/student/services/student-learning.service.js`
+- **Params:** `subjectId` (positive integer string)
+- **Query (strict):** `learningScope` (`CURRENT` | `REVISION` | `ALL`, default `CURRENT`)
+- **200 Response `data`:**
+  - `accessStatus`: `"ACTIVE_ENROLLMENT"` | `"NO_ACTIVE_ENROLLMENT"`
+  - `subject`: `{ subjectId, name, code }`
+  - `chapters[]`: `{ chapterId, title, displayOrder, unitId, unitTitle, unitOrder, classId, topicCount, publishedLessonCount, completedLessonsCount, topics[] }`
+- **Errors:** `404` if subject does not exist in school; `403 SUBJECT_ACCESS_DENIED` if outside student's permitted section subject scope.
+
 #### `GET /api/v1/student/learning/subjects/:subjectId/topics` *(NEW)*
 - **Params:** `subjectId` (positive integer string)
 - **Query (strict):** `learningScope` (`CURRENT` | `REVISION` | `ALL`, default `CURRENT`)
 - **200 Response `data`:**
+  - `accessStatus`: `"ACTIVE_ENROLLMENT"` | `"NO_ACTIVE_ENROLLMENT"`
   - `subject`: `{ subjectId, name, code }`
-  - `topics[]`: `{ topicId, title, description, estimatedMinutes, chapterId, chapterTitle, unitId, unitTitle, publishedLessonCount, completedLessonsCount, objectives[] }`
-- **Errors:** `404` if subject does not exist in school or is outside student's permitted scope.
+  - `chapters[]`: grouped chapters with nested `topics[]`
+  - `topics[]`: `{ topicId, title, description, estimatedMinutes, displayOrder, chapterId, chapterTitle, chapterOrder, unitId, unitTitle, unitOrder, publishedLessonCount, completedLessonsCount, objectives[] }`
+- **Errors:** `404` if subject does not exist in school; `403 SUBJECT_ACCESS_DENIED` if outside student's permitted scope.
 
 #### `GET /api/v1/student/learning/lessons` *(NEW)*
 - **Query (strict):**
@@ -248,7 +271,7 @@ Every response adheres to the platform envelope:
 
 ---
 
-### 4.3 Timetable (`student-timetable`)
+### 4.3 Timetable (`src/modules/student/routes/student-timetable.routes.js`)
 
 #### `GET /api/v1/student/timetable/day` *(NEW)*
 - **Query (strict):** `date` (optional `YYYY-MM-DD`, defaults to school today), `subjectId` (optional positive ID).
@@ -273,7 +296,7 @@ Every response adheres to the platform envelope:
 
 ---
 
-### 4.4 My Progress (`student-progress`)
+### 4.4 My Progress (`src/modules/student/routes/student-progress.routes.js`)
 
 #### `GET /api/v1/student/progress/overview` *(NEW)*
 - **Query (strict):** `from` (optional `YYYY-MM-DD`), `to` (optional `YYYY-MM-DD`), `subjectId` (optional positive ID).
@@ -301,7 +324,7 @@ Every response adheres to the platform envelope:
 
 ---
 
-### 4.5 Notifications & Announcements (`student-notifications`)
+### 4.5 Notifications & Announcements (`src/modules/student/routes/student-notification.routes.js`)
 
 | Method | Path | Role | Purpose |
 |---|---|---|---|
@@ -318,7 +341,7 @@ Every response adheres to the platform envelope:
 
 ---
 
-### 4.6 Student Profile & Settings (`student-profile`)
+### 4.6 Student Profile & Settings (`student-profile.routes.js` & `student-preferences.routes.js`)
 
 | Method | Path | Role | Purpose |
 |---|---|---|---|

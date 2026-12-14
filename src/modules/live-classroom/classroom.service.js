@@ -2,8 +2,8 @@ import crypto from "node:crypto";
 import { withTransaction } from "../../core/database/transaction.js";
 import { executeMutation, executeQuery } from "../../core/database/query.js";
 import { liveClassroomRepository } from "./classroom.repository.js";
-import { studioService } from "../teaching-studio/studio.service.js";
-import { teacherClassesService } from "../teacher-classes/classes.service.js";
+import { studioService } from "../teacher/services/teaching-studio.service.js";
+import { teacherClassesService } from "../teacher/services/teacher-classes.service.js";
 import { websocketGateway } from "../../core/realtime/websocket-gateway.js";
 import {
     buildPaginationMeta,

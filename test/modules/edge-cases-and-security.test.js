@@ -50,7 +50,10 @@ test("Edge Cases, Security Hardening, Audit Purity & Route Uniqueness Suite", as
         const probePrefixes = [
             "/teacher/dashboard",
             "/teacher/analytics",
+            "/dashboard",
+            "/analytics",
             "/teacher",
+            "/student",
             "/health",
             "/auth",
             "/classes"
