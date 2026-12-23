@@ -46,6 +46,7 @@ const main = async () => {
         console.log("002 Rich development content seed completed.");
         console.log(`School Code: ${DEV_SEED_ACCOUNTS.schoolCode}`);
         console.log(`Admin:   ${DEV_SEED_ACCOUNTS.admin.email} / Admin@12345`);
+        console.log(`Course Admin: courseadmin@pilotschool.example / CourseAdmin@12345`);
         for (const t of DEV_SEED_ACCOUNTS.teachers) {
             console.log(`Teacher: ${t.email} / Teacher@12345 (${t.scope})`);
         }

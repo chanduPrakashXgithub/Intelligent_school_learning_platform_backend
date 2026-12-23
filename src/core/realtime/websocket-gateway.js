@@ -91,15 +91,22 @@ export function decodeWsFrames(buffer) {
 }
 
 function rejectUpgrade(socket, statusCode, message) {
-    if (socket.writable) {
-        socket.write(
-            `HTTP/1.1 ${statusCode} ${message}\r\n` +
-            `Connection: close\r\n` +
-            `Content-Type: text/plain\r\n\r\n` +
-            `${message}`
-        );
+    try {
+        if (!socket.destroyed && socket.writable) {
+            socket.write(
+                `HTTP/1.1 ${statusCode} ${message}\r\n` +
+                `Connection: close\r\n` +
+                `Content-Type: text/plain\r\n\r\n` +
+                `${message}`
+            );
+        }
+    } catch {
+        // Client aborted before rejection could be written.
+    } finally {
+        if (!socket.destroyed) {
+            socket.destroy();
+        }
     }
-    socket.destroy();
 }
 
 export function createWebSocketGateway({
@@ -134,11 +141,16 @@ export function createWebSocketGateway({
     }
 
     function sendJson(client, payload) {
-        if (!client.socket.writable || client.closed) {
+        if (client.closed || client.socket.destroyed || !client.socket.writable) {
             return;
         }
-        const data = Buffer.from(JSON.stringify(payload), "utf8");
-        client.socket.write(encodeWsFrame(0x1, data));
+        try {
+            const data = Buffer.from(JSON.stringify(payload), "utf8");
+            client.socket.write(encodeWsFrame(0x1, data));
+        } catch {
+            client.closed = true;
+            removeFromRooms(client);
+        }
     }
 
     function broadcastToRoom(roomKey, payload, { filter = null } = {}) {
@@ -158,6 +170,36 @@ export function createWebSocketGateway({
             }
         }
         return sentCount;
+    }
+
+    function sendToUserInRoom(roomKey, userId, payload) {
+        const set = rooms.get(roomKey);
+        if (!set || set.size === 0) return 0;
+        let sentCount = 0;
+        for (const client of set) {
+            if (String(client.user.userId) === String(userId)) {
+                sendJson(client, payload);
+                sentCount += 1;
+            }
+        }
+        return sentCount;
+    }
+
+    function getRoomPeers(roomKey) {
+        const set = rooms.get(roomKey);
+        if (!set || set.size === 0) return [];
+        const unique = new Map();
+        for (const client of set) {
+            const uid = String(client.user.userId);
+            if (!unique.has(uid)) {
+                unique.set(uid, {
+                    userId: uid,
+                    role: client.user.role,
+                    name: client.channelMeta?.userName || null
+                });
+            }
+        }
+        return [...unique.values()];
     }
 
     function disconnectUserFromRoom(roomKey, userId, reason = "REMOVED_FROM_SESSION") {
@@ -290,8 +332,25 @@ export function createWebSocketGateway({
 
     function attach(httpServer) {
         const upgradeHandler = async (req, socket) => {
+            // Attach error handler immediately so client aborts during async auth do not crash or leak errors.
+            let upgradeAborted = false;
+            const onEarlySocketError = () => {
+                upgradeAborted = true;
+            };
+            const onEarlySocketClose = () => {
+                upgradeAborted = true;
+            };
+            socket.on("error", onEarlySocketError);
+            socket.once("close", onEarlySocketClose);
+
+            const cleanupEarlyListeners = () => {
+                socket.off("error", onEarlySocketError);
+                socket.off("close", onEarlySocketClose);
+            };
+
             const wsKey = req.headers["sec-websocket-key"];
             if (!wsKey) {
+                cleanupEarlyListeners();
                 return rejectUpgrade(socket, 400, "Bad Request");
             }
 
@@ -299,7 +358,13 @@ export function createWebSocketGateway({
             try {
                 authContext = await authenticateUpgrade(req);
             } catch (error) {
+                cleanupEarlyListeners();
                 return rejectUpgrade(socket, error.httpStatus || 401, error.message || "Unauthorized");
+            }
+
+            if (upgradeAborted || socket.destroyed || !socket.writable) {
+                cleanupEarlyListeners();
+                return;
             }
 
             const { user, url } = authContext;
@@ -320,14 +385,22 @@ export function createWebSocketGateway({
                 try {
                     const authorized = await matchedHandler.authorizeUpgrade({ user, url, pathname });
                     if (!authorized?.roomKey) {
+                        cleanupEarlyListeners();
                         return rejectUpgrade(socket, 403, "Forbidden");
                     }
                     channelMeta = authorized;
                 } catch (error) {
+                    cleanupEarlyListeners();
                     return rejectUpgrade(socket, error.statusCode || 403, error.message || "Forbidden");
                 }
             } else if (!pathname.startsWith("/ws/notifications")) {
+                cleanupEarlyListeners();
                 return rejectUpgrade(socket, 404, "WebSocket endpoint not found");
+            }
+
+            if (upgradeAborted || socket.destroyed || !socket.writable) {
+                cleanupEarlyListeners();
+                return;
             }
 
             const acceptKey = crypto
@@ -335,12 +408,20 @@ export function createWebSocketGateway({
                 .update(wsKey + WS_MAGIC_GUID)
                 .digest("base64");
 
-            socket.write(
-                "HTTP/1.1 101 Switching Protocols\r\n" +
-                "Upgrade: websocket\r\n" +
-                "Connection: Upgrade\r\n" +
-                `Sec-WebSocket-Accept: ${acceptKey}\r\n\r\n`
-            );
+            try {
+                socket.write(
+                    "HTTP/1.1 101 Switching Protocols\r\n" +
+                    "Upgrade: websocket\r\n" +
+                    "Connection: Upgrade\r\n" +
+                    `Sec-WebSocket-Accept: ${acceptKey}\r\n\r\n`
+                );
+            } catch {
+                cleanupEarlyListeners();
+                if (!socket.destroyed) socket.destroy();
+                return;
+            }
+
+            cleanupEarlyListeners();
 
             let buffer = Buffer.alloc(0);
             let fragmentOpcode = null;
@@ -367,9 +448,10 @@ export function createWebSocketGateway({
                         const payload = Buffer.alloc(2 + reasonBuf.length);
                         payload.writeUInt16BE(code, 0);
                         reasonBuf.copy(payload, 2);
-                        if (socket.writable) {
-                            socket.write(encodeWsFrame(0x8, payload));
+                        if (socket.destroyed || !socket.writable) {
+                            return;
                         }
+                        socket.write(encodeWsFrame(0x8, payload));
                         socket.end();
                     } catch {
                         socket.destroy();
@@ -538,6 +620,8 @@ export function createWebSocketGateway({
         attach,
         registerNamespace,
         broadcastToRoom,
+        sendToUserInRoom,
+        getRoomPeers,
         disconnectUserFromRoom,
         disconnectUser,
         closeAll,

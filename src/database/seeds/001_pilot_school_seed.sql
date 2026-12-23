@@ -108,6 +108,14 @@ VALUES
     '$2b$12$pvOfOegWhFIyPqKhp.D4t.kK1tHZUIlfofq27Hldz8EAvE17XF2fG',
     'STUDENT',
     TRUE
+),
+(
+    @school_id,
+    'Pilot Course Admin',
+    'courseadmin@pilotschool.example',
+    '$2b$12$0FfjRdtxT.0LMrdt7f0CL.11pllFtM.PoUrBUjkDpYKxIIb6USs4O',
+    'CONTENT_ADMIN',
+    TRUE
 )
 ON DUPLICATE KEY UPDATE
     name = VALUES(name),
@@ -197,3 +205,45 @@ ON DUPLICATE KEY UPDATE
     section_id = VALUES(section_id),
     roll_number = VALUES(roll_number),
     status = 'ACTIVE';
+
+-- 8. Provision Course Admin profile (school-wide curriculum administrator for PILOT-001).
+SET @course_admin_id = (
+    SELECT id
+    FROM users
+    WHERE school_id = @school_id
+      AND email = 'courseadmin@pilotschool.example'
+    LIMIT 1
+);
+
+INSERT INTO course_admin_profiles (
+    school_id,
+    user_id,
+    job_title,
+    department,
+    bio,
+    is_school_wide
+)
+VALUES (
+    @school_id,
+    @course_admin_id,
+    'Lead Curriculum & Course Administrator',
+    'Academics & Curriculum',
+    'Manages school course catalog, curriculum structure, teaching resources, and teacher course assignments.',
+    TRUE
+)
+ON DUPLICATE KEY UPDATE
+    is_school_wide = TRUE;
+
+-- 9. Backfill default categories on pilot subjects when not yet set.
+UPDATE subjects
+SET category = CASE code
+    WHEN 'MATH' THEN 'STEM'
+    WHEN 'SCI' THEN 'STEM'
+    WHEN 'CS' THEN 'Technology'
+    WHEN 'ENG' THEN 'Languages'
+    WHEN 'SOC' THEN 'Humanities'
+    ELSE 'General'
+END,
+description = COALESCE(description, CONCAT('Core curriculum course for ', name, '.'))
+WHERE school_id = @school_id
+  AND category IS NULL;

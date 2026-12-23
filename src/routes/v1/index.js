@@ -10,6 +10,7 @@ import assessmentsRoutes from "../../modules/assessments/assessments.routes.js";
 import notificationsRoutes from "../../modules/notifications/notifications.routes.js";
 import { teacherRouter, teacherRootRouter } from "../../modules/teacher/index.js";
 import { studentRouter } from "../../modules/student/index.js";
+import { courseAdminRouter } from "../../modules/course-admin/index.js";
 
 initializeModuleWiring();
 
@@ -20,10 +21,11 @@ router.use("/health", healthRoutes);
 router.use("/auth", authRoutes);
 router.use("/classes", classesRoutes);
 
-// Separated Teacher & Student modules
+// Separated Teacher, Student & Course Admin modules
 router.use("/teacher", teacherRouter);
 router.use("/teacher", mediaRoutes); // Shared media storage ticket endpoint preserves legacy /teacher/media/storage/:token path
 router.use("/student", studentRouter);
+router.use("/course-admin", courseAdminRouter);
 
 // Root-prefixed Teacher & Shared domain routes (/api/v1/*)
 router.use("/", teacherRootRouter);

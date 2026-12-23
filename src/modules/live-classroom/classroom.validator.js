@@ -9,13 +9,21 @@ export const createSessionSchema = z.object({
     body: z.object({
         sectionId: positiveIdSchema,
         subjectId: positiveIdSchema,
+        topicId: positiveIdSchema.nullable().optional(),
         lessonId: positiveIdSchema.nullable().optional(),
         lessonVersionId: positiveIdSchema.nullable().optional(),
         lessonScheduleId: positiveIdSchema.nullable().optional(),
         timetableOccurrenceId: z.string().trim().max(64).nullable().optional(),
         sessionTitle: z.string().trim().min(2).max(200),
+        description: z.string().trim().max(2000).nullable().optional(),
+        meetingInstructions: z.string().trim().max(1000).nullable().optional(),
         waitingRoomEnabled: z.boolean().default(false),
-        scheduledStartAt: z.string().datetime().nullable().optional()
+        scheduledStartAt: z.string().datetime().nullable().optional(),
+        expectedDurationMinutes: z.coerce.number().int().min(10).max(240).optional().default(45),
+        recordingEnabled: z.boolean().optional().default(false),
+        allowStudentMic: z.boolean().optional().default(true),
+        allowStudentCamera: z.boolean().optional().default(true),
+        allowStudentScreenShare: z.boolean().optional().default(false)
     }).strict(),
     params: emptyParams,
     query: emptyQuery
@@ -42,8 +50,16 @@ export const sessionIdParamSchema = z.object({
 export const updateSessionSchema = z.object({
     body: z.object({
         sessionTitle: z.string().trim().min(2).max(200).optional(),
+        description: z.string().trim().max(2000).nullable().optional(),
+        meetingInstructions: z.string().trim().max(1000).nullable().optional(),
+        topicId: positiveIdSchema.nullable().optional(),
         waitingRoomEnabled: z.boolean().optional(),
-        scheduledStartAt: z.string().datetime().nullable().optional()
+        scheduledStartAt: z.string().datetime().nullable().optional(),
+        expectedDurationMinutes: z.coerce.number().int().min(10).max(240).optional(),
+        recordingEnabled: z.boolean().optional(),
+        allowStudentMic: z.boolean().optional(),
+        allowStudentCamera: z.boolean().optional(),
+        allowStudentScreenShare: z.boolean().optional()
     }).strict().refine((data) => Object.keys(data).length > 0, {
         message: "At least one updatable session field must be provided"
     }),
@@ -176,6 +192,98 @@ export const chatMessageParamSchema = z.object({
     params: z.object({
         sessionId: positiveIdSchema,
         messageId: positiveIdSchema
+    }).strict(),
+    query: emptyQuery
+});
+
+export const rescheduleSessionSchema = z.object({
+    body: z.object({
+        scheduledStartAt: z.string().datetime(),
+        expectedDurationMinutes: z.coerce.number().int().min(10).max(240).optional()
+    }).strict(),
+    params: z.object({ sessionId: positiveIdSchema }).strict(),
+    query: emptyQuery
+});
+
+export const presentationModeSchema = z.object({
+    body: z.object({
+        mode: z.enum(["CAMERA", "LESSON_STUDIO", "SCREEN_SHARE", "VIDEO"]),
+        activeSectionIndex: z.coerce.number().int().min(0).max(200).optional(),
+        zoomLevel: z.coerce.number().int().min(50).max(200).optional()
+    }).strict(),
+    params: z.object({ sessionId: positiveIdSchema }).strict(),
+    query: emptyQuery
+});
+
+export const attachStudioLessonSchema = z.object({
+    body: z.object({
+        lessonId: positiveIdSchema,
+        lessonVersionId: positiveIdSchema.nullable().optional(),
+        startPresenting: z.boolean().optional().default(true)
+    }).strict(),
+    params: z.object({ sessionId: positiveIdSchema }).strict(),
+    query: emptyQuery
+});
+
+export const mediaStateSchema = z.object({
+    body: z.object({
+        isMicMuted: z.boolean().optional(),
+        isCameraOff: z.boolean().optional()
+    }).strict().refine((d) => d.isMicMuted !== undefined || d.isCameraOff !== undefined, {
+        message: "At least one media flag is required"
+    }),
+    params: z.object({ sessionId: positiveIdSchema }).strict(),
+    query: emptyQuery
+});
+
+export const handStateSchema = z.object({
+    body: z.object({
+        raised: z.boolean(),
+        targetUserId: positiveIdSchema.optional()
+    }).strict(),
+    params: z.object({ sessionId: positiveIdSchema }).strict(),
+    query: emptyQuery
+});
+
+export const muteParticipantSchema = z.object({
+    body: z.object({
+        canSpeak: z.boolean().optional().default(false),
+        muteMic: z.boolean().optional().default(true)
+    }).strict(),
+    params: z.object({
+        sessionId: positiveIdSchema,
+        participantId: positiveIdSchema
+    }).strict(),
+    query: emptyQuery
+});
+
+export const sessionPermissionsSchema = z.object({
+    body: z.object({
+        allowStudentMic: z.boolean().optional(),
+        allowStudentCamera: z.boolean().optional(),
+        allowStudentScreenShare: z.boolean().optional(),
+        recordingEnabled: z.boolean().optional()
+    }).strict().refine((d) => Object.keys(d).length > 0, {
+        message: "At least one permission field is required"
+    }),
+    params: z.object({ sessionId: positiveIdSchema }).strict(),
+    query: emptyQuery
+});
+
+export const recordingStartSchema = z.object({
+    body: z.object({
+        title: z.string().trim().min(2).max(200).optional(),
+        consentConfirmed: z.boolean().default(false)
+    }).strict(),
+    params: z.object({ sessionId: positiveIdSchema }).strict(),
+    query: emptyQuery
+});
+
+export const recordingParamSchema = z.object({
+    body: z.object({}).strict().default({}),
+    params: z.object({
+        sessionId: positiveIdSchema,
+        recordingId: positiveIdSchema
     }).strict(),
     query: emptyQuery
 });

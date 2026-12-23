@@ -18,7 +18,7 @@ function extractLayerPrefix(layer) {
         if (layer.match("/__route_probe__")) {
             return "";
         }
-        for (const candidate of ["/dashboard", "/analytics", "/health", "/auth", "/classes", "/teacher", "/student"]) {
+        for (const candidate of ["/dashboard", "/analytics", "/lesson-studio", "/workspace", "/health", "/auth", "/classes", "/teacher", "/student", "/course-admin"]) {
             if (layer.match(candidate)) {
                 return candidate;
             }

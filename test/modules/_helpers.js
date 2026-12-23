@@ -258,7 +258,9 @@ export async function cleanupSchoolsByIds(schoolIds) {
         `UPDATE communication_conversations SET last_message_id = NULL WHERE school_id IN (${placeholders})`,
         `UPDATE communication_messages SET reply_to_message_id = NULL WHERE school_id IN (${placeholders})`,
         `UPDATE teacher_profiles SET profile_media_asset_id = NULL WHERE school_id IN (${placeholders})`,
-        `UPDATE student_profiles SET profile_media_asset_id = NULL WHERE school_id IN (${placeholders})`
+        `UPDATE student_profiles SET profile_media_asset_id = NULL WHERE school_id IN (${placeholders})`,
+        `UPDATE course_admin_profiles SET profile_media_asset_id = NULL WHERE school_id IN (${placeholders})`,
+        `UPDATE subjects SET owner_user_id = NULL WHERE school_id IN (${placeholders})`
     ];
     for (const sql of nullifyStatements) {
         await executeMutation(sql, ids);
@@ -266,6 +268,23 @@ export async function cleanupSchoolsByIds(schoolIds) {
 
     const orderedDeleteTables = [
         "analytics_audit_logs",
+        "lesson_publications",
+        "teacher_lesson_sections",
+        "teacher_lesson_profiles",
+        "teacher_resource_notes",
+        "classroom_recordings",
+        "animated_video_jobs",
+        "lesson_generation_jobs",
+        "lesson_source_references",
+        "extracted_content_chunks",
+        "content_processing_jobs",
+        "curriculum_source_versions",
+        "curriculum_source_resources",
+        "curriculum_versions",
+        "class_subject_mappings",
+        "course_admin_audit_logs",
+        "course_admin_course_scopes",
+        "course_admin_profiles",
         "announcement_acknowledgments",
         "announcements",
         "notification_deliveries",

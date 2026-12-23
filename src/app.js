@@ -51,7 +51,8 @@ const corsOptions = {
         "Authorization",
         "X-Request-ID",
         "Idempotency-Key",
-        "X-Edit-Lock-Token"
+        "X-Edit-Lock-Token",
+        "X-Auto-Publish"
     ],
 
     credentials: true

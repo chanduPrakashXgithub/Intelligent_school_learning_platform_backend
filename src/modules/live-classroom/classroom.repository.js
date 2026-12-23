@@ -20,12 +20,16 @@ export const createLiveClassroomRepository = (query = executeQuery, mutate = exe
                 c.name AS className,
                 sec.name AS sectionName,
                 sub.name AS subjectName,
+                ct.title AS topicTitle,
+                l.title AS lessonTitle,
                 u.name AS teacherName
              FROM classroom_sessions cs
              INNER JOIN classes c ON c.id = cs.class_id AND c.school_id = cs.school_id
              INNER JOIN sections sec ON sec.id = cs.section_id AND sec.school_id = cs.school_id
              INNER JOIN subjects sub ON sub.id = cs.subject_id AND sub.school_id = cs.school_id
              INNER JOIN users u ON u.id = cs.teacher_id AND u.school_id = cs.school_id
+             LEFT JOIN curriculum_topics ct ON ct.id = cs.topic_id AND ct.school_id = cs.school_id
+             LEFT JOIN lessons l ON l.id = cs.lesson_id AND l.school_id = cs.school_id
              WHERE cs.school_id = ? AND cs.id = ?
              LIMIT 1${forUpdate ? " FOR UPDATE" : ""}`,
             [String(schoolId), String(sessionId)],
@@ -53,36 +57,67 @@ export const createLiveClassroomRepository = (query = executeQuery, mutate = exe
         classId,
         sectionId,
         subjectId,
+        topicId = null,
         teacherId,
         lessonId = null,
         lessonVersionId = null,
         lessonScheduleId = null,
         timetableOccurrenceId = null,
         sessionTitle,
+        description = null,
+        meetingInstructions = null,
         waitingRoomEnabled = false,
         scheduledStartAt = null,
+        expectedDurationMinutes = 45,
         timezone = "Asia/Kolkata",
+        videoProvider = "WEBRTC_MESH",
+        providerRoomName = null,
+        recordingEnabled = false,
+        allowStudentMic = true,
+        allowStudentCamera = true,
+        allowStudentScreenShare = false,
         createdBy,
         initialPointer = {}
     }, connection) {
         const publicId = crypto.randomUUID();
         const res = await mutate(
             `INSERT INTO classroom_sessions (
-                public_id, school_id, academic_year_id, class_id, section_id, subject_id,
+                public_id, school_id, academic_year_id, class_id, section_id, subject_id, topic_id,
                 teacher_id, lesson_id, lesson_version_id, lesson_schedule_id, timetable_occurrence_id,
-                session_title, session_status, waiting_room_enabled, scheduled_start_at, timezone,
+                session_title, description, meeting_instructions, session_status, waiting_room_enabled,
+                scheduled_start_at, expected_duration_minutes, timezone,
+                video_provider, provider_room_name, recording_enabled,
+                allow_student_mic, allow_student_camera, allow_student_screen_share,
                 control_revision, created_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', ?, ?, ?, 0, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
             [
                 publicId, String(schoolId), String(academicYearId), String(classId), String(sectionId),
-                String(subjectId), String(teacherId), lessonId ? String(lessonId) : null,
+                String(subjectId), topicId ? String(topicId) : null,
+                String(teacherId), lessonId ? String(lessonId) : null,
                 lessonVersionId ? String(lessonVersionId) : null, lessonScheduleId ? String(lessonScheduleId) : null,
-                timetableOccurrenceId ?? null, sessionTitle, waitingRoomEnabled ? 1 : 0,
-                scheduledStartAt ? toMysqlDatetime3(scheduledStartAt) : null, timezone, String(createdBy)
+                timetableOccurrenceId ?? null, sessionTitle, description ?? null, meetingInstructions ?? null,
+                waitingRoomEnabled ? 1 : 0,
+                scheduledStartAt ? toMysqlDatetime3(scheduledStartAt) : null,
+                Number(expectedDurationMinutes || 45),
+                timezone,
+                videoProvider,
+                providerRoomName ?? null,
+                recordingEnabled ? 1 : 0,
+                allowStudentMic ? 1 : 0,
+                allowStudentCamera ? 1 : 0,
+                allowStudentScreenShare ? 1 : 0,
+                String(createdBy)
             ],
             connection
         );
         const sessionId = String(res.insertId);
+        if (!providerRoomName) {
+            await mutate(
+                `UPDATE classroom_sessions SET provider_room_name = ? WHERE school_id = ? AND id = ?`,
+                [`slp-s${String(schoolId)}-cls${sessionId}`, String(schoolId), sessionId],
+                connection
+            );
+        }
 
         await mutate(
             `INSERT INTO classroom_session_state (
@@ -149,6 +184,14 @@ export const createLiveClassroomRepository = (query = executeQuery, mutate = exe
                 p.participant_role AS participantRole,
                 p.participant_status AS participantStatus,
                 p.connection_status AS connectionStatus,
+                p.is_mic_muted AS isMicMuted,
+                p.is_camera_off AS isCameraOff,
+                p.is_hand_raised AS isHandRaised,
+                p.hand_raised_at AS handRaisedAt,
+                p.can_speak AS canSpeak,
+                p.total_duration_seconds AS totalDurationSeconds,
+                p.rejoin_count AS rejoinCount,
+                p.attendance_status AS attendanceStatus,
                 p.first_joined_at AS firstJoinedAt,
                 p.last_joined_at AS lastJoinedAt,
                 p.last_left_at AS lastLeftAt
@@ -197,17 +240,91 @@ export const createLiveClassroomRepository = (query = executeQuery, mutate = exe
         const offset = (page - 1) * limit;
 
         const rows = await query(
-            `SELECT cs.*, c.name AS className, sec.name AS sectionName, sub.name AS subjectName
+            `SELECT cs.*, c.name AS className, sec.name AS sectionName, sub.name AS subjectName,
+                    u.name AS teacherName, ct.title AS topicTitle, l.title AS lessonTitle
              FROM classroom_sessions cs
              INNER JOIN classes c ON c.id = cs.class_id AND c.school_id = cs.school_id
              INNER JOIN sections sec ON sec.id = cs.section_id AND sec.school_id = cs.school_id
              INNER JOIN subjects sub ON sub.id = cs.subject_id AND sub.school_id = cs.school_id
+             INNER JOIN users u ON u.id = cs.teacher_id AND u.school_id = cs.school_id
+             LEFT JOIN curriculum_topics ct ON ct.id = cs.topic_id AND ct.school_id = cs.school_id
+             LEFT JOIN lessons l ON l.id = cs.lesson_id AND l.school_id = cs.school_id
              WHERE ${where.join(" AND ")}
              ORDER BY COALESCE(cs.scheduled_start_at, cs.created_at) DESC, cs.id DESC
              LIMIT ? OFFSET ?`,
             [...params, Number(limit), Number(offset)]
         );
         return { total, rows };
+    },
+
+    async recordAttendanceEvent({ schoolId, sessionId, participantId, userId, eventType, metadata = null }, connection = null) {
+        await mutate(
+            `INSERT INTO classroom_attendance_events (school_id, session_id, participant_id, user_id, event_type, metadata_json)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [String(schoolId), String(sessionId), String(participantId), String(userId), eventType, metadata ? JSON.stringify(metadata) : null],
+            connection ?? undefined
+        );
+    },
+
+    async listAttendanceEvents(schoolId, sessionId) {
+        return query(
+            `SELECT id, participant_id AS participantId, user_id AS userId, event_type AS eventType,
+                    occurred_at AS occurredAt, metadata_json AS metadata
+             FROM classroom_attendance_events
+             WHERE school_id = ? AND session_id = ?
+             ORDER BY occurred_at ASC, id ASC`,
+            [String(schoolId), String(sessionId)]
+        );
+    },
+
+    async findOverlappingSession({ schoolId, teacherId, sectionId, scheduledStartAt, durationMinutes = 45, excludeSessionId = null }) {
+        const startMs = new Date(scheduledStartAt).getTime();
+        const endMs = startMs + Number(durationMinutes) * 60_000;
+        const where = [
+            "school_id = ?",
+            "session_status IN ('CREATED', 'WAITING', 'LIVE', 'RECONNECTING')",
+            "scheduled_start_at IS NOT NULL",
+            "(teacher_id = ? OR section_id = ?)",
+            "scheduled_start_at < ?",
+            "DATE_ADD(scheduled_start_at, INTERVAL expected_duration_minutes MINUTE) > ?"
+        ];
+        const params = [
+            String(schoolId),
+            String(teacherId),
+            String(sectionId),
+            toMysqlDatetime3(new Date(endMs).toISOString()),
+            toMysqlDatetime3(new Date(startMs).toISOString())
+        ];
+        if (excludeSessionId) {
+            where.push("id <> ?");
+            params.push(String(excludeSessionId));
+        }
+        const rows = await query(
+            `SELECT id, session_title AS sessionTitle, teacher_id AS teacherId, section_id AS sectionId,
+                    scheduled_start_at AS scheduledStartAt, expected_duration_minutes AS expectedDurationMinutes
+             FROM classroom_sessions
+             WHERE ${where.join(" AND ")}
+             LIMIT 1`,
+            params
+        );
+        return rows[0] ?? null;
+    },
+
+    async listRecordingsForSession(schoolId, sessionId, role) {
+        const where = ["school_id = ?", "session_id = ?"];
+        if (role === "STUDENT") {
+            where.push("visibility = 'SECTION_STUDENTS'", "status = 'READY'");
+        }
+        return query(
+            `SELECT id, public_id AS publicId, session_id AS sessionId, title, status, visibility,
+                    provider_egress_id AS providerEgressId, external_url AS externalUrl,
+                    duration_seconds AS durationSeconds, consent_confirmed AS consentConfirmed,
+                    error_message AS errorMessage, created_at AS createdAt
+             FROM classroom_recordings
+             WHERE ${where.join(" AND ")}
+             ORDER BY created_at DESC`,
+            [String(schoolId), String(sessionId)]
+        );
     },
 
     async getTodayCompletedCountForDashboard(schoolId, teacherId, startUtcIso, endUtcIso) {

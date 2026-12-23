@@ -24,7 +24,16 @@ import {
     questionStatusUpdateSchema,
     chatMessagesQuerySchema,
     sendChatMessageSchema,
-    chatMessageParamSchema
+    chatMessageParamSchema,
+    rescheduleSessionSchema,
+    presentationModeSchema,
+    attachStudioLessonSchema,
+    mediaStateSchema,
+    handStateSchema,
+    muteParticipantSchema,
+    sessionPermissionsSchema,
+    recordingStartSchema,
+    recordingParamSchema
 } from "./classroom.validator.js";
 
 import { liveClassroomController, createLiveClassroomController } from "./classroom.controller.js";
@@ -99,6 +108,22 @@ export function createLiveClassroomRouter(controller = liveClassroomController, 
     router.post("/live-classroom/sessions/:sessionId/messages/:messageId/remove", ...teacherGuard, validate(chatMessageParamSchema), controller.removeChatMessage);
 
     router.get("/live-classroom/sessions/:sessionId/summary", ...participantGuard, validate(sessionIdParamSchema), controller.getSessionSummary);
+
+    // Live Classroom v2: provider config, media access token, scheduling, Teaching Studio sync, media state, hands, mute, attendance & recordings
+    router.get("/live-classroom/provider-config", ...participantGuard, controller.getProviderConfig);
+    router.post("/live-classroom/sessions/:sessionId/token", ...participantGuard, validate(sessionIdParamSchema), controller.issueMediaToken);
+    router.post("/live-classroom/sessions/:sessionId/reschedule", ...teacherGuard, validate(rescheduleSessionSchema), controller.rescheduleSession);
+    router.post("/live-classroom/sessions/:sessionId/presentation/mode", ...teacherGuard, validate(presentationModeSchema), controller.setPresentationMode);
+    router.post("/live-classroom/sessions/:sessionId/presentation/attach-lesson", ...teacherGuard, validate(attachStudioLessonSchema), controller.attachStudioLesson);
+    router.post("/live-classroom/sessions/:sessionId/media-state", ...participantGuard, validate(mediaStateSchema), controller.updateMediaState);
+    router.post("/live-classroom/sessions/:sessionId/hand", ...participantGuard, validate(handStateSchema), controller.setHandState);
+    router.post("/live-classroom/sessions/:sessionId/participants/:participantId/mute", ...teacherGuard, validate(muteParticipantSchema), controller.muteParticipant);
+    router.patch("/live-classroom/sessions/:sessionId/permissions", ...teacherGuard, validate(sessionPermissionsSchema), controller.updateSessionPermissions);
+    router.get("/live-classroom/sessions/:sessionId/attendance", ...teacherGuard, validate(sessionIdParamSchema), controller.getAttendanceReport);
+    router.get("/live-classroom/sessions/:sessionId/recordings", ...participantGuard, validate(sessionIdParamSchema), controller.listRecordings);
+    router.post("/live-classroom/sessions/:sessionId/recordings/start", ...teacherGuard, validate(recordingStartSchema), controller.startRecording);
+    router.post("/live-classroom/sessions/:sessionId/recordings/:recordingId/stop", ...teacherGuard, validate(recordingParamSchema), controller.stopRecording);
+    router.post("/live-classroom/sessions/:sessionId/recordings/:recordingId/publish", ...teacherGuard, validate(recordingParamSchema), controller.publishRecording);
 
     return router;
 }

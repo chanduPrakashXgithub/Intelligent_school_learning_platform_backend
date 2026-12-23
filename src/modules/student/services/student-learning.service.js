@@ -3,6 +3,7 @@ import { withTransaction } from "../../../core/database/transaction.js";
 import { buildPaginationMeta } from "../../../core/utils/date-timezone.js";
 import { ConflictError } from "../../../core/errors/conflict.error.js";
 import { ForbiddenError } from "../../../core/errors/forbidden.error.js";
+import { executeQuery } from "../../../core/database/query.js";
 import { NotFoundError } from "../../../core/errors/not-found.error.js";
 import { UnprocessableEntityError } from "../../../core/errors/unprocessable-entity.error.js";
 import { studentContextService } from "./student-context.service.js";
@@ -86,6 +87,20 @@ export const createStudentLearningService = ({
         const allowedSubjects = restrictionMap.get(key);
         if (allowedSubjects !== null && (!allowedSubjects || !allowedSubjects.has(String(lessonMeta.subjectId)))) {
             throw new ForbiddenError("This lesson subject is not in your enrolled section scope", "LESSON_ACCESS_DENIED");
+        }
+
+        // Strict section-level publication isolation when explicit lesson_publications exist
+        const pubRows = await executeQuery(
+            `SELECT section_id AS sectionId, status FROM lesson_publications WHERE school_id = ? AND lesson_id = ?`,
+            [String(schoolId), String(lessonId)]
+        );
+        if (pubRows.length > 0) {
+            const allowedForSection = pubRows.some(
+                (p) => String(p.sectionId) === String(matchedEnrollment.sectionId) && p.status === "PUBLISHED"
+            );
+            if (!allowedForSection) {
+                throw new ForbiddenError("This lesson is not published to your enrolled section", "LESSON_SECTION_ACCESS_DENIED");
+            }
         }
 
         return { ctx, lessonMeta, matchedScope };

@@ -52,8 +52,11 @@ test("Edge Cases, Security Hardening, Audit Purity & Route Uniqueness Suite", as
             "/teacher/analytics",
             "/dashboard",
             "/analytics",
+            "/lesson-studio",
+            "/workspace",
             "/teacher",
             "/student",
+            "/course-admin",
             "/health",
             "/auth",
             "/classes"

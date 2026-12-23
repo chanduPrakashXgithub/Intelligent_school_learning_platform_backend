@@ -84,13 +84,17 @@ export const createStudentLearningRepository = (query = executeQuery, mutate = e
         for (const enr of enrollments) {
             const key = `${enr.sectionId}:${enr.academicYearId}`;
             const allowedSubjects = subjectRestrictionMap.get(key);
+            // Enforce explicit teacher-to-section lesson publications when present:
+            // If a lesson has any rows in lesson_publications, ONLY students enrolled in a PUBLISHED section may see it.
+            // Legacy lessons with zero rows in lesson_publications remain class/year scoped for backwards compatibility.
+            const sectionPubGuard = `(NOT EXISTS (SELECT 1 FROM lesson_publications lp_any WHERE lp_any.school_id = l.school_id AND lp_any.lesson_id = l.id) OR EXISTS (SELECT 1 FROM lesson_publications lp_ok WHERE lp_ok.school_id = l.school_id AND lp_ok.lesson_id = l.id AND lp_ok.section_id = ? AND lp_ok.status = 'PUBLISHED'))`;
             if (allowedSubjects === null) {
-                scopeClauses.push("(l.class_id = ? AND l.academic_year_id = ?)");
-                scopeParams.push(String(enr.classId), String(enr.academicYearId));
+                scopeClauses.push(`(l.class_id = ? AND l.academic_year_id = ? AND ${sectionPubGuard})`);
+                scopeParams.push(String(enr.classId), String(enr.academicYearId), String(enr.sectionId));
             } else if (allowedSubjects && allowedSubjects.size > 0) {
                 const subList = [...allowedSubjects];
-                scopeClauses.push(`(l.class_id = ? AND l.academic_year_id = ? AND l.subject_id IN (${subList.map(() => "?").join(", ")}))`);
-                scopeParams.push(String(enr.classId), String(enr.academicYearId), ...subList);
+                scopeClauses.push(`(l.class_id = ? AND l.academic_year_id = ? AND l.subject_id IN (${subList.map(() => "?").join(", ")}) AND ${sectionPubGuard})`);
+                scopeParams.push(String(enr.classId), String(enr.academicYearId), ...subList, String(enr.sectionId));
             }
         }
 

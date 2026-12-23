@@ -5,6 +5,7 @@ import { liveClassroomRepository } from "./classroom.repository.js";
 import { studioService } from "../teacher/services/teaching-studio.service.js";
 import { teacherClassesService } from "../teacher/services/teacher-classes.service.js";
 import { websocketGateway } from "../../core/realtime/websocket-gateway.js";
+import { videoProviderService } from "./video-provider.service.js";
 import {
     buildPaginationMeta,
     getSchoolDate,
@@ -95,6 +96,7 @@ export const createLiveClassroomService = ({
     studio = studioService,
     classes = teacherClassesService,
     wsGateway = websocketGateway,
+    videoProvider = videoProviderService,
     attendanceSignalPort = {
         async emitSessionSignal() {
             return { status: "UNAVAILABLE", reason: "OFFICIAL_ATTENDANCE_OWNER_MISSING" };
@@ -142,6 +144,8 @@ export const createLiveClassroomService = ({
         sessionId: String(s.id),
         publicId: s.public_id,
         sessionTitle: s.session_title,
+        description: s.description ?? null,
+        meetingInstructions: s.meeting_instructions ?? null,
         sessionStatus: s.session_status,
         classId: String(s.class_id),
         className: s.className ?? null,
@@ -149,18 +153,80 @@ export const createLiveClassroomService = ({
         sectionName: s.sectionName ?? null,
         subjectId: String(s.subject_id),
         subjectName: s.subjectName ?? null,
+        topicId: s.topic_id ? String(s.topic_id) : null,
+        topicTitle: s.topicTitle ?? null,
         teacherId: String(s.teacher_id),
+        teacherName: s.teacherName ?? null,
         lessonId: s.lesson_id ? String(s.lesson_id) : null,
+        lessonTitle: s.lessonTitle ?? null,
         lessonVersionId: s.lesson_version_id ? String(s.lesson_version_id) : null,
         lessonScheduleId: s.lesson_schedule_id ? String(s.lesson_schedule_id) : null,
         timetableOccurrenceId: s.timetable_occurrence_id ?? null,
         waitingRoomEnabled: Boolean(s.waiting_room_enabled),
+        videoProvider: s.video_provider || videoProvider.getProviderInfo().provider,
+        providerRoomName: s.provider_room_name || videoProvider.buildRoomName({ schoolId: s.school_id, sessionId: s.id }),
+        recordingEnabled: Boolean(s.recording_enabled),
+        allowStudentMic: s.allow_student_mic === undefined ? true : Boolean(s.allow_student_mic),
+        allowStudentCamera: s.allow_student_camera === undefined ? true : Boolean(s.allow_student_camera),
+        allowStudentScreenShare: Boolean(s.allow_student_screen_share),
+        expectedDurationMinutes: Number(s.expected_duration_minutes ?? 45),
         controlRevision: Number(s.control_revision ?? 0),
         timezone: s.timezone,
         scheduledStartAt: s.scheduled_start_at ? new Date(s.scheduled_start_at).toISOString() : null,
         actualStartedAt: s.actual_started_at ? new Date(s.actual_started_at).toISOString() : null,
         actualEndedAt: s.actual_ended_at ? new Date(s.actual_ended_at).toISOString() : null
     });
+
+    const notifySectionStudents = async ({ schoolId, sectionId, academicYearId, sessionId, title, body, category }) => {
+        try {
+            const students = await executeQuery(
+                `SELECT student_id AS studentId FROM student_enrollments
+                 WHERE school_id = ? AND section_id = ? AND academic_year_id = ? AND status = 'ACTIVE'`,
+                [String(schoolId), String(sectionId), String(academicYearId)]
+            );
+            for (const st of students) {
+                await executeMutation(
+                    `INSERT INTO notifications (
+                        public_id, school_id, recipient_user_id, category, title, message,
+                        priority, action_path, source_module, is_read
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'HIGH', ?, 'LIVE_CLASSROOM', 0)`,
+                    [
+                        crypto.randomUUID(),
+                        String(schoolId),
+                        String(st.studentId),
+                        category,
+                        title,
+                        body,
+                        `/student/live-classroom?sessionId=${sessionId}`
+                    ]
+                ).catch(() => {});
+            }
+        } catch {
+            // Notifications are best-effort and must not block session transitions
+        }
+    };
+
+    const getStudioSectionsForLesson = async (schoolId, lessonId) => {
+        if (!lessonId) return [];
+        const rows = await executeQuery(
+            `SELECT id, public_id AS publicId, section_type AS sectionType, title,
+                    content_text AS contentText, origin, source_locator AS sourceLocator, sort_order AS sortOrder
+             FROM teacher_lesson_sections
+             WHERE school_id = ? AND lesson_id = ?
+             ORDER BY sort_order ASC, id ASC`,
+            [String(schoolId), String(lessonId)]
+        );
+        return rows.map((r) => ({
+            id: String(r.id),
+            publicId: r.publicId,
+            sectionType: r.sectionType,
+            title: r.title,
+            contentText: r.contentText,
+            origin: r.origin,
+            sourceLocator: r.sourceLocator ?? null,
+            sortOrder: Number(r.sortOrder)
+        }));
+    };
 
     const emitRoomEvent = (schoolId, sessionId, eventId, eventType, sequenceNumber, controlRevision, actor, payload) => {
         wsGateway.broadcastToRoom(`school:${schoolId}:session:${sessionId}`, {
@@ -208,9 +274,14 @@ export const createLiveClassroomService = ({
         await executeMutation(
             `UPDATE classroom_session_state
              SET presentation_status = COALESCE(?, presentation_status),
+                 presentation_mode = COALESCE(?, presentation_mode),
                  current_stage_id = CASE WHEN ? THEN ? ELSE current_stage_id END,
                  current_block_id = CASE WHEN ? THEN ? ELSE current_block_id END,
                  current_slide_id = CASE WHEN ? THEN ? ELSE current_slide_id END,
+                 active_section_index = COALESCE(?, active_section_index),
+                 active_presenter_user_id = CASE WHEN ? THEN ? ELSE active_presenter_user_id END,
+                 screen_sharing_user_id = CASE WHEN ? THEN ? ELSE screen_sharing_user_id END,
+                 zoom_level = COALESCE(?, zoom_level),
                  active_activity_instance_id = CASE WHEN ? THEN ? ELSE active_activity_instance_id END,
                  playback_position_ms = COALESCE(?, playback_position_ms),
                  state_revision = ?,
@@ -218,9 +289,14 @@ export const createLiveClassroomService = ({
              WHERE school_id = ? AND session_id = ?`,
             [
                 newStateValues?.presentationStatus ?? null,
+                newStateValues?.presentationMode ?? null,
                 newStateValues && "stageId" in newStateValues ? 1 : 0, newStateValues?.stageId ?? null,
                 newStateValues && "blockId" in newStateValues ? 1 : 0, newStateValues?.blockId ?? null,
                 newStateValues && "slideId" in newStateValues ? 1 : 0, newStateValues?.slideId ?? null,
+                newStateValues?.activeSectionIndex ?? null,
+                newStateValues && "activePresenterUserId" in newStateValues ? 1 : 0, newStateValues?.activePresenterUserId ?? null,
+                newStateValues && "screenSharingUserId" in newStateValues ? 1 : 0, newStateValues?.screenSharingUserId ?? null,
+                newStateValues?.zoomLevel ?? null,
                 newStateValues && "activeActivityInstanceId" in newStateValues ? 1 : 0, newStateValues?.activeActivityInstanceId ?? null,
                 newStateValues?.playbackPositionMs ?? null,
                 nextStateRev,
@@ -257,13 +333,22 @@ export const createLiveClassroomService = ({
                 schoolId,
                 lessonId: session.lesson_id,
                 lessonVersionId: session.lesson_version_id
-            });
+            }).catch(() => null);
             lessonTree = sanitizePresentationTreeForRole(rawTree, role);
         }
+        const studioSections = session.lesson_id
+            ? await getStudioSectionsForLesson(schoolId, session.lesson_id)
+            : [];
         return {
             session: formatSessionDto(session),
+            provider: videoProvider.getProviderInfo(),
             presentationState: {
                 presentationStatus: state?.presentation_status ?? "IDLE",
+                presentationMode: state?.presentation_mode ?? "CAMERA",
+                activeSectionIndex: Number(state?.active_section_index ?? 0),
+                activePresenterUserId: state?.active_presenter_user_id ? String(state.active_presenter_user_id) : null,
+                screenSharingUserId: state?.screen_sharing_user_id ? String(state.screen_sharing_user_id) : null,
+                zoomLevel: Number(state?.zoom_level ?? 100),
                 currentStageId: state?.current_stage_id ? String(state.current_stage_id) : null,
                 currentBlockId: state?.current_block_id ? String(state.current_block_id) : null,
                 currentSlideId: state?.current_slide_id ? String(state.current_slide_id) : null,
@@ -272,13 +357,14 @@ export const createLiveClassroomService = ({
                 stateRevision: Number(state?.state_revision ?? 0),
                 lastSequenceNumber: Number(state?.last_sequence_number ?? 0)
             },
-            lesson: lessonTree
+            lesson: lessonTree,
+            studioSections
         };
     };
 
     let serviceInstance;
 
-    // Register /ws/live-classroom WebSocket handler once gateway supports it
+    // Register /ws/live-classroom WebSocket handler (state sync + WebRTC signaling + presence)
     wsGateway.registerNamespace("/ws/live-classroom", {
         async authorizeUpgrade({ user, url }) {
             const sessionId = url.searchParams.get("sessionId");
@@ -286,29 +372,61 @@ export const createLiveClassroomService = ({
                 return null;
             }
             await assertSessionParticipantOrHost(user.schoolId, user.userId, user.role, sessionId);
+            const uRows = await executeQuery(`SELECT name FROM users WHERE school_id = ? AND id = ? LIMIT 1`, [String(user.schoolId), String(user.userId)]);
             return {
                 roomKey: `school:${user.schoolId}:session:${sessionId}`,
                 sessionId: String(sessionId),
-                role: user.role
+                role: user.role,
+                userName: uRows[0]?.name || user.role
             };
         },
         async onConnect(client) {
+            const roomKey = client.channelMeta.roomKey;
+            const sessionId = client.channelMeta.sessionId;
+            await executeMutation(
+                `UPDATE classroom_session_participants
+                 SET connection_status = 'CONNECTED', last_seen_at = CURRENT_TIMESTAMP(3)
+                 WHERE school_id = ? AND session_id = ? AND user_id = ?`,
+                [String(client.user.schoolId), String(sessionId), String(client.user.userId)]
+            ).catch(() => {});
+
             const snap = await serviceInstance.getSessionSnapshot({
                 schoolId: client.user.schoolId,
                 userId: client.user.userId,
                 role: client.user.role,
-                sessionId: client.channelMeta.sessionId
+                sessionId
             }).catch(() => null);
             client.send({
                 eventType: "SYNC.SNAPSHOT",
                 type: "SYNC.SNAPSHOT",
-                sessionId: client.channelMeta.sessionId,
+                sessionId,
                 payload: snap
             });
+
+            const peers = wsGateway.getRoomPeers ? wsGateway.getRoomPeers(roomKey) : [];
+            client.send({
+                eventType: "PRESENCE.LIST",
+                type: "PRESENCE.LIST",
+                sessionId,
+                payload: { peers }
+            });
+            wsGateway.broadcastToRoom(roomKey, {
+                eventType: "PRESENCE.JOINED",
+                type: "PRESENCE.JOINED",
+                sessionId,
+                payload: {
+                    userId: String(client.user.userId),
+                    role: client.user.role,
+                    name: client.channelMeta.userName
+                }
+            }, { filter: (c) => c.id !== client.id });
         },
         async onMessage(client, msg) {
             const sessionId = client.channelMeta.sessionId;
-            if (msg?.type === "SYNC.RESUME") {
+            const roomKey = client.channelMeta.roomKey;
+            const type = msg?.type;
+
+            if (type === "SYNC.RESUME") {
                 const syncData = await serviceInstance.reconnectSession({
                     schoolId: client.user.schoolId,
                     userId: client.user.userId,
@@ -323,15 +441,83 @@ export const createLiveClassroomService = ({
                     sessionId,
                     payload: syncData
                 });
+                return;
+            }
+
+            // Authenticated WebRTC signaling relay (strictly scoped to same school + session room!)
+            if (["RTC.OFFER", "RTC.ANSWER", "RTC.ICE_CANDIDATE"].includes(type)) {
+                const targetUserId = msg?.targetUserId ? String(msg.targetUserId) : null;
+                if (!targetUserId || !/^[1-9]\d*$/.test(targetUserId)) return;
+                if (typeof wsGateway.sendToUserInRoom === "function") {
+                    wsGateway.sendToUserInRoom(roomKey, targetUserId, {
+                        eventType: type,
+                        type,
+                        sessionId,
+                        fromUserId: String(client.user.userId),
+                        fromRole: client.user.role,
+                        fromName: client.channelMeta.userName,
+                        payload: msg.payload ?? null
+                    });
+                }
+                return;
+            }
+
+            if (type === "RTC.PEER_READY") {
+                wsGateway.broadcastToRoom(roomKey, {
+                    eventType: "RTC.PEER_READY",
+                    type: "RTC.PEER_READY",
+                    sessionId,
+                    fromUserId: String(client.user.userId),
+                    fromRole: client.user.role,
+                    fromName: client.channelMeta.userName
+                }, { filter: (c) => c.id !== client.id });
+                return;
+            }
+
+            // Broadcast track metadata (cameraStreamId, screenStreamId, mute/cam/screen flags)
+            // strictly to authorized peers in the same school+session room.
+            if (type === "RTC.TRACK_META") {
+                const payload = msg?.payload && typeof msg.payload === "object" ? msg.payload : {};
+                const sanitized = {
+                    cameraStreamId: typeof payload.cameraStreamId === "string" ? payload.cameraStreamId.slice(0, 128) : null,
+                    screenStreamId: typeof payload.screenStreamId === "string" ? payload.screenStreamId.slice(0, 128) : null,
+                    micEnabled: Boolean(payload.micEnabled),
+                    cameraEnabled: Boolean(payload.cameraEnabled),
+                    screenEnabled: Boolean(payload.screenEnabled)
+                };
+                const targetUserId = msg?.targetUserId ? String(msg.targetUserId) : null;
+                const envelope = {
+                    eventType: "RTC.TRACK_META",
+                    type: "RTC.TRACK_META",
+                    sessionId,
+                    fromUserId: String(client.user.userId),
+                    fromRole: client.user.role,
+                    fromName: client.channelMeta.userName,
+                    payload: sanitized
+                };
+                if (targetUserId && /^[1-9]\d*$/.test(targetUserId) && typeof wsGateway.sendToUserInRoom === "function") {
+                    wsGateway.sendToUserInRoom(roomKey, targetUserId, envelope);
+                } else {
+                    wsGateway.broadcastToRoom(roomKey, envelope, { filter: (c) => c.id !== client.id });
+                }
+                return;
             }
         },
         async onDisconnect(client) {
+            const roomKey = client.channelMeta.roomKey;
+            const sessionId = client.channelMeta.sessionId;
             await executeMutation(
                 `UPDATE classroom_session_participants
                  SET connection_status = 'DISCONNECTED', last_seen_at = CURRENT_TIMESTAMP(3)
                  WHERE school_id = ? AND session_id = ? AND user_id = ?`,
-                [String(client.user.schoolId), String(client.channelMeta.sessionId), String(client.user.userId)]
+                [String(client.user.schoolId), String(sessionId), String(client.user.userId)]
             ).catch(() => {});
+            wsGateway.broadcastToRoom(roomKey, {
+                eventType: "PRESENCE.LEFT",
+                type: "PRESENCE.LEFT",
+                sessionId,
+                payload: { userId: String(client.user.userId) }
+            });
         }
     });
 
@@ -343,9 +529,42 @@ export const createLiveClassroomService = ({
                 teacherId,
                 query: { status: "ACTIVE", versionStatus: "PUBLISHED", page: 1, limit: 50 }
             });
+            const studioLessonRows = await executeQuery(
+                `SELECT l.id AS lessonId, l.title, l.class_id AS classId, c.name AS className,
+                        l.subject_id AS subjectId, s.name AS subjectName,
+                        l.current_published_version_id AS currentPublishedVersionId,
+                        l.updated_at AS updatedAt,
+                        (SELECT COUNT(*) FROM teacher_lesson_sections tls WHERE tls.school_id = l.school_id AND tls.lesson_id = l.id) AS sectionCount
+                 FROM lessons l
+                 INNER JOIN classes c ON c.school_id = l.school_id AND c.id = l.class_id
+                 INNER JOIN subjects s ON s.school_id = l.school_id AND s.id = l.subject_id
+                 WHERE l.school_id = ? AND l.created_by = ? AND l.status = 'ACTIVE'
+                 ORDER BY l.updated_at DESC
+                 LIMIT 100`,
+                [String(schoolId), String(teacherId)]
+            );
             return {
                 classes: classesList,
-                publishedLessons: lessonsData.lessons
+                publishedLessons: lessonsData.lessons,
+                studioLessons: studioLessonRows.map((r) => ({
+                    lessonId: String(r.lessonId),
+                    title: r.title,
+                    classId: String(r.classId),
+                    className: r.className,
+                    subjectId: String(r.subjectId),
+                    subjectName: r.subjectName,
+                    currentPublishedVersionId: r.currentPublishedVersionId ? String(r.currentPublishedVersionId) : null,
+                    sectionCount: Number(r.sectionCount ?? 0),
+                    updatedAt: r.updatedAt
+                })),
+                videoProvider: videoProvider.getProviderInfo()
+            };
+        },
+
+        getProviderConfig() {
+            return {
+                ...videoProvider.getProviderInfo(),
+                iceServers: videoProvider.getIceServers()
             };
         },
 
@@ -411,6 +630,24 @@ export const createLiveClassroomService = ({
                 if (nav.length > 0) initialPointer = nav[0];
             }
 
+            if (payload.scheduledStartAt) {
+                const overlap = await repository.findOverlappingSession({
+                    schoolId,
+                    teacherId,
+                    sectionId: payload.sectionId,
+                    scheduledStartAt: payload.scheduledStartAt,
+                    durationMinutes: payload.expectedDurationMinutes ?? 45
+                });
+                if (overlap) {
+                    throw new ConflictError(
+                        `Scheduling conflict with "${overlap.sessionTitle}"`,
+                        { conflictingSessionId: String(overlap.id), scheduledStartAt: overlap.scheduledStartAt },
+                        "SCHEDULE_CONFLICT"
+                    );
+                }
+            }
+
+            const providerInfo = videoProvider.getProviderInfo();
             const session = await withTransaction(async (connection) => {
                 const created = await repository.createSession({
                     schoolId,
@@ -418,15 +655,24 @@ export const createLiveClassroomService = ({
                     classId: secRows[0].classId,
                     sectionId: payload.sectionId,
                     subjectId: payload.subjectId,
+                    topicId: payload.topicId ?? null,
                     teacherId,
                     lessonId: payload.lessonId ?? null,
                     lessonVersionId: payload.lessonVersionId ?? null,
                     lessonScheduleId: payload.lessonScheduleId ?? null,
                     timetableOccurrenceId: payload.timetableOccurrenceId ?? null,
                     sessionTitle: payload.sessionTitle,
+                    description: payload.description ?? null,
+                    meetingInstructions: payload.meetingInstructions ?? null,
                     waitingRoomEnabled: payload.waitingRoomEnabled,
                     scheduledStartAt: payload.scheduledStartAt ?? null,
+                    expectedDurationMinutes: payload.expectedDurationMinutes ?? 45,
                     timezone: resolveSafeTimezone(secRows[0].timezone),
+                    videoProvider: providerInfo.provider,
+                    recordingEnabled: Boolean(payload.recordingEnabled && providerInfo.supportsRecording),
+                    allowStudentMic: payload.allowStudentMic ?? true,
+                    allowStudentCamera: payload.allowStudentCamera ?? true,
+                    allowStudentScreenShare: payload.allowStudentScreenShare ?? false,
                     createdBy: teacherId,
                     initialPointer
                 }, connection);
@@ -442,6 +688,18 @@ export const createLiveClassroomService = ({
 
                 return repository.findSessionInSchool(schoolId, created.id, connection);
             });
+
+            if (payload.scheduledStartAt) {
+                notifySectionStudents({
+                    schoolId,
+                    sectionId: payload.sectionId,
+                    academicYearId: secRows[0].academicYearId,
+                    sessionId: String(session.id),
+                    title: `Live Class Scheduled: ${session.session_title}`,
+                    body: `A live class is scheduled for ${new Date(payload.scheduledStartAt).toLocaleString()}.`,
+                    category: "LIVE_CLASS_SCHEDULED"
+                }).catch(() => {});
+            }
 
             return formatSessionDto(session);
         },
@@ -485,14 +743,28 @@ export const createLiveClassroomService = ({
                 await executeMutation(
                     `UPDATE classroom_sessions
                      SET session_title = COALESCE(?, session_title),
+                         description = CASE WHEN ? THEN ? ELSE description END,
+                         meeting_instructions = CASE WHEN ? THEN ? ELSE meeting_instructions END,
                          waiting_room_enabled = COALESCE(?, waiting_room_enabled),
-                         scheduled_start_at = CASE WHEN ? THEN ? ELSE scheduled_start_at END
+                         scheduled_start_at = CASE WHEN ? THEN ? ELSE scheduled_start_at END,
+                         expected_duration_minutes = COALESCE(?, expected_duration_minutes),
+                         recording_enabled = COALESCE(?, recording_enabled),
+                         allow_student_mic = COALESCE(?, allow_student_mic),
+                         allow_student_camera = COALESCE(?, allow_student_camera),
+                         allow_student_screen_share = COALESCE(?, allow_student_screen_share)
                      WHERE school_id = ? AND id = ?`,
                     [
                         cleanTitle,
+                        payload.description !== undefined ? 1 : 0, payload.description ?? null,
+                        payload.meetingInstructions !== undefined ? 1 : 0, payload.meetingInstructions ?? null,
                         payload.waitingRoomEnabled !== undefined ? (payload.waitingRoomEnabled ? 1 : 0) : null,
                         payload.scheduledStartAt !== undefined ? 1 : 0,
                         payload.scheduledStartAt ? toMysqlDatetime3(payload.scheduledStartAt) : null,
+                        payload.expectedDurationMinutes ?? null,
+                        payload.recordingEnabled !== undefined ? (payload.recordingEnabled ? 1 : 0) : null,
+                        payload.allowStudentMic !== undefined ? (payload.allowStudentMic ? 1 : 0) : null,
+                        payload.allowStudentCamera !== undefined ? (payload.allowStudentCamera ? 1 : 0) : null,
+                        payload.allowStudentScreenShare !== undefined ? (payload.allowStudentScreenShare ? 1 : 0) : null,
                         String(schoolId),
                         String(sessionId)
                     ],
@@ -600,11 +872,53 @@ export const createLiveClassroomService = ({
                 }, connection);
 
                 const updated = await repository.findSessionInSchool(schoolId, sessionId, connection);
-                return { dto: formatSessionDto(updated), broadcast };
+                return { dto: formatSessionDto(updated), rawAcademicYearId: updated.academic_year_id, broadcast };
             });
 
             txResult.broadcast.afterCommit();
+            if (action === "start") {
+                notifySectionStudents({
+                    schoolId,
+                    sectionId: txResult.dto.sectionId,
+                    academicYearId: txResult.rawAcademicYearId,
+                    sessionId: String(sessionId),
+                    title: `Live Class Started: ${txResult.dto.sessionTitle}`,
+                    body: "Your teacher has started the live classroom. Join now!",
+                    category: "LIVE_CLASS_STARTED"
+                }).catch(() => {});
+            }
             if (action === "end") {
+                // Finalize participant attendance durations & status
+                const parts = await executeQuery(
+                    `SELECT id, user_id AS userId, participant_status AS participantStatus, last_joined_at AS lastJoinedAt, total_duration_seconds AS totalDurationSeconds
+                     FROM classroom_session_participants WHERE school_id = ? AND session_id = ? AND participant_role = 'STUDENT'`,
+                    [String(schoolId), String(sessionId)]
+                );
+                const expectedMin = Number(txResult.dto.expectedDurationMinutes || 45);
+                const presentThresholdSec = Math.max(60, Math.round(expectedMin * 60 * 0.5));
+                for (const p of parts) {
+                    let finalSec = Number(p.totalDurationSeconds || 0);
+                    if (p.participantStatus === "JOINED" && p.lastJoinedAt) {
+                        finalSec += Math.max(0, Math.round((Date.now() - new Date(p.lastJoinedAt).getTime()) / 1000));
+                    }
+                    const attStatus = finalSec >= presentThresholdSec ? "PRESENT" : (finalSec > 0 ? "PARTIAL" : "ABSENT");
+                    await executeMutation(
+                        `UPDATE classroom_session_participants
+                         SET total_duration_seconds = ?, attendance_status = ?,
+                             connection_status = 'DISCONNECTED',
+                             last_left_at = CASE WHEN participant_status = 'JOINED' THEN CURRENT_TIMESTAMP(3) ELSE last_left_at END
+                         WHERE school_id = ? AND id = ?`,
+                        [finalSec, attStatus, String(schoolId), String(p.id)]
+                    ).catch(() => {});
+                    await repository.recordAttendanceEvent({
+                        schoolId,
+                        sessionId,
+                        participantId: p.id,
+                        userId: p.userId,
+                        eventType: "SESSION_END",
+                        metadata: { totalDurationSeconds: finalSec, attendanceStatus: attStatus }
+                    }).catch(() => {});
+                }
                 attendanceSignalPort.emitSessionSignal({ schoolId, sessionId, event: "SESSION_COMPLETED" }).catch(() => {});
             }
             return txResult.dto;
@@ -640,14 +954,18 @@ export const createLiveClassroomService = ({
                     ? "WAITING"
                     : "JOINED";
 
+                let attendanceEvtType = "JOIN";
                 if (existing) {
+                    const isRejoin = existing.participant_status === "LEFT" || existing.connection_status === "DISCONNECTED";
+                    attendanceEvtType = isRejoin ? "REJOIN" : "JOIN";
                     await executeMutation(
                         `UPDATE classroom_session_participants
                          SET participant_status = ?, connection_status = 'CONNECTED',
+                             rejoin_count = rejoin_count + ?,
                              first_joined_at = COALESCE(first_joined_at, CURRENT_TIMESTAMP(3)),
                              last_joined_at = CURRENT_TIMESTAMP(3), last_seen_at = CURRENT_TIMESTAMP(3)
                          WHERE school_id = ? AND id = ?`,
-                        [targetParticipantStatus, String(schoolId), String(existing.id)],
+                        [targetParticipantStatus, isRejoin ? 1 : 0, String(schoolId), String(existing.id)],
                         connection
                     );
                 } else {
@@ -661,6 +979,15 @@ export const createLiveClassroomService = ({
                     );
                 }
 
+                const updatedPart = await repository.findParticipant(schoolId, sessionId, userId, connection);
+                await repository.recordAttendanceEvent({
+                    schoolId,
+                    sessionId,
+                    participantId: updatedPart.id,
+                    userId,
+                    eventType: attendanceEvtType
+                }, connection).catch(() => {});
+
                 const broadcast = await recordAndBroadcast({
                     schoolId,
                     sessionId,
@@ -670,17 +997,31 @@ export const createLiveClassroomService = ({
                     payload: { userId: String(userId), participantRole: role, participantStatus: targetParticipantStatus }
                 }, connection);
 
-                const updatedPart = await repository.findParticipant(schoolId, sessionId, userId, connection);
                 return { participant: updatedPart, session, broadcast };
             });
 
             txResult.broadcast.afterCommit();
+            const uRows = await executeQuery(`SELECT name FROM users WHERE school_id = ? AND id = ? LIMIT 1`, [String(schoolId), String(userId)]);
+            const mediaToken = videoProvider.createParticipantToken({
+                schoolId,
+                sessionId,
+                roomName: txResult.session.provider_room_name,
+                userId,
+                userName: uRows[0]?.name || role,
+                role,
+                permissions: {
+                    allowStudentMic: Boolean(txResult.session.allow_student_mic),
+                    allowStudentCamera: Boolean(txResult.session.allow_student_camera),
+                    allowStudentScreenShare: Boolean(txResult.session.allow_student_screen_share)
+                }
+            });
             return {
                 sessionId: String(sessionId),
                 participantId: String(txResult.participant.id),
                 participantStatus: txResult.participant.participant_status,
                 connectionStatus: txResult.participant.connection_status,
-                wsPath: `/ws/live-classroom?sessionId=${sessionId}`
+                wsPath: `/ws/live-classroom?sessionId=${sessionId}`,
+                mediaToken
             };
         },
 
@@ -688,13 +1029,26 @@ export const createLiveClassroomService = ({
             const txResult = await withTransaction(async (connection) => {
                 const { participant } = await assertSessionParticipantOrHost(schoolId, userId, role, sessionId, connection, { allowWaiting: true });
                 if (!participant) throw new NotFoundError("Participant record not found");
+                const deltaSec = participant.last_joined_at
+                    ? Math.max(0, Math.round((Date.now() - new Date(participant.last_joined_at).getTime()) / 1000))
+                    : 0;
                 await executeMutation(
                     `UPDATE classroom_session_participants
-                     SET participant_status = 'LEFT', connection_status = 'DISCONNECTED', last_left_at = CURRENT_TIMESTAMP(3)
+                     SET participant_status = 'LEFT', connection_status = 'DISCONNECTED',
+                         is_hand_raised = 0, total_duration_seconds = total_duration_seconds + ?,
+                         last_left_at = CURRENT_TIMESTAMP(3)
                      WHERE school_id = ? AND id = ?`,
-                    [String(schoolId), String(participant.id)],
+                    [deltaSec, String(schoolId), String(participant.id)],
                     connection
                 );
+                await repository.recordAttendanceEvent({
+                    schoolId,
+                    sessionId,
+                    participantId: participant.id,
+                    userId,
+                    eventType: "LEAVE",
+                    metadata: { sessionSegmentSeconds: deltaSec }
+                }, connection).catch(() => {});
                 const broadcast = await recordAndBroadcast({
                     schoolId,
                     sessionId,
@@ -1331,6 +1685,384 @@ export const createLiveClassroomService = ({
                 activityCount: Number(activities[0]?.cnt ?? 0),
                 officialAttendanceStatus: "UNAVAILABLE"
             };
+        },
+
+        // --- Live Classroom v2: Provider Token, Reschedule, Studio Presentation, Media State, Hand Raise, Mute, Attendance, Recordings ---
+        async issueMediaToken({ schoolId, userId, role, sessionId }) {
+            const { session } = await assertSessionParticipantOrHost(schoolId, userId, role, sessionId);
+            const uRows = await executeQuery(`SELECT name FROM users WHERE school_id = ? AND id = ? LIMIT 1`, [String(schoolId), String(userId)]);
+            return videoProvider.createParticipantToken({
+                schoolId,
+                sessionId,
+                roomName: session.provider_room_name,
+                userId,
+                userName: uRows[0]?.name || role,
+                role,
+                permissions: {
+                    allowStudentMic: Boolean(session.allow_student_mic),
+                    allowStudentCamera: Boolean(session.allow_student_camera),
+                    allowStudentScreenShare: Boolean(session.allow_student_screen_share)
+                }
+            });
+        },
+
+        async rescheduleSession({ schoolId, teacherId, sessionId, scheduledStartAt, expectedDurationMinutes }) {
+            const session = await assertSessionHost(schoolId, teacherId, sessionId);
+            if (!["CREATED", "WAITING"].includes(session.session_status)) {
+                throw new ConflictError("Only scheduled or waiting sessions can be rescheduled", null, "SESSION_ALREADY_STARTED");
+            }
+            const dur = expectedDurationMinutes ?? Number(session.expected_duration_minutes ?? 45);
+            const overlap = await repository.findOverlappingSession({
+                schoolId, teacherId, sectionId: session.section_id,
+                scheduledStartAt, durationMinutes: dur, excludeSessionId: sessionId
+            });
+            if (overlap) {
+                throw new ConflictError(`Scheduling conflict with "${overlap.sessionTitle}"`, { conflictingSessionId: String(overlap.id) }, "SCHEDULE_CONFLICT");
+            }
+            await executeMutation(
+                `UPDATE classroom_sessions SET scheduled_start_at = ?, expected_duration_minutes = ? WHERE school_id = ? AND id = ?`,
+                [toMysqlDatetime3(scheduledStartAt), dur, String(schoolId), String(sessionId)]
+            );
+            const updated = await repository.findSessionInSchool(schoolId, sessionId);
+            return formatSessionDto(updated);
+        },
+
+        async setPresentationMode({ schoolId, teacherId, sessionId, mode, activeSectionIndex, zoomLevel }) {
+            const txResult = await withTransaction(async (connection) => {
+                await assertSessionHost(schoolId, teacherId, sessionId, connection, true);
+                const newStateValues = {
+                    presentationMode: mode,
+                    activePresenterUserId: mode === "CAMERA" ? null : String(teacherId),
+                    screenSharingUserId: mode === "SCREEN_SHARE" ? String(teacherId) : null
+                };
+                if (activeSectionIndex !== undefined) newStateValues.activeSectionIndex = Number(activeSectionIndex);
+                if (zoomLevel !== undefined) newStateValues.zoomLevel = Number(zoomLevel);
+
+                const broadcast = await recordAndBroadcast({
+                    schoolId,
+                    sessionId,
+                    eventType: "PRESENTATION_MODE_CHANGED",
+                    actorUserId: teacherId,
+                    actorRole: "TEACHER",
+                    payload: {
+                        presentationMode: mode,
+                        activeSectionIndex: activeSectionIndex !== undefined ? Number(activeSectionIndex) : undefined,
+                        zoomLevel: zoomLevel !== undefined ? Number(zoomLevel) : undefined,
+                        screenSharingUserId: newStateValues.screenSharingUserId
+                    },
+                    newStateValues,
+                    isPresentationMutation: true
+                }, connection);
+                return { broadcast };
+            });
+            txResult.broadcast.afterCommit();
+            return { sessionId: String(sessionId), presentationMode: mode, activeSectionIndex, zoomLevel, stateRevision: txResult.broadcast.stateRevision };
+        },
+
+        async attachStudioLesson({ schoolId, teacherId, sessionId, lessonId, lessonVersionId = null, startPresenting = true }) {
+            const txResult = await withTransaction(async (connection) => {
+                await assertSessionHost(schoolId, teacherId, sessionId, connection, true);
+                const lRows = await executeQuery(
+                    `SELECT id, title, created_by AS createdBy, current_published_version_id AS pubVerId FROM lessons WHERE school_id = ? AND id = ? LIMIT 1`,
+                    [String(schoolId), String(lessonId)],
+                    connection
+                );
+                const lesson = lRows[0];
+                if (!lesson) throw new NotFoundError("Lesson not found");
+                if (String(lesson.createdBy) !== String(teacherId)) {
+                    throw new ForbiddenError("You can only present lessons you own", "LESSON_OWNERSHIP_DENIED");
+                }
+                const resolvedVerId = lessonVersionId || (lesson.pubVerId ? String(lesson.pubVerId) : null);
+                await executeMutation(
+                    `UPDATE classroom_sessions SET lesson_id = ?, lesson_version_id = ? WHERE school_id = ? AND id = ?`,
+                    [String(lessonId), resolvedVerId, String(schoolId), String(sessionId)],
+                    connection
+                );
+                const studioSections = await getStudioSectionsForLesson(schoolId, lessonId);
+                const broadcast = await recordAndBroadcast({
+                    schoolId,
+                    sessionId,
+                    eventType: "PRESENTATION_LESSON_ATTACHED",
+                    actorUserId: teacherId,
+                    actorRole: "TEACHER",
+                    payload: {
+                        lessonId: String(lessonId),
+                        lessonTitle: lesson.title,
+                        lessonVersionId: resolvedVerId,
+                        presentationMode: startPresenting ? "LESSON_STUDIO" : undefined,
+                        activeSectionIndex: 0
+                    },
+                    newStateValues: {
+                        ...(startPresenting ? { presentationMode: "LESSON_STUDIO", activePresenterUserId: String(teacherId), screenSharingUserId: null } : {}),
+                        activeSectionIndex: 0
+                    },
+                    isPresentationMutation: true
+                }, connection);
+                return { lessonTitle: lesson.title, studioSections, broadcast };
+            });
+            txResult.broadcast.afterCommit();
+            return {
+                sessionId: String(sessionId),
+                lessonId: String(lessonId),
+                lessonTitle: txResult.lessonTitle,
+                studioSections: txResult.studioSections,
+                presentationMode: startPresenting ? "LESSON_STUDIO" : undefined
+            };
+        },
+
+        async updateMediaState({ schoolId, userId, role, sessionId, isMicMuted, isCameraOff }) {
+            const txResult = await withTransaction(async (connection) => {
+                const { participant } = await assertSessionParticipantOrHost(schoolId, userId, role, sessionId, connection);
+                if (!participant) throw new NotFoundError("Participant record not found");
+                if (role === "STUDENT" && isMicMuted === false && Number(participant.can_speak) === 0) {
+                    throw new ForbiddenError("Your microphone is muted by the teacher", "MIC_MUTED_BY_HOST");
+                }
+                const nextMic = isMicMuted !== undefined ? (isMicMuted ? 1 : 0) : participant.is_mic_muted;
+                const nextCam = isCameraOff !== undefined ? (isCameraOff ? 1 : 0) : participant.is_camera_off;
+                await executeMutation(
+                    `UPDATE classroom_session_participants SET is_mic_muted = ?, is_camera_off = ?, last_seen_at = CURRENT_TIMESTAMP(3) WHERE school_id = ? AND id = ?`,
+                    [nextMic, nextCam, String(schoolId), String(participant.id)],
+                    connection
+                );
+                const broadcast = await recordAndBroadcast({
+                    schoolId,
+                    sessionId,
+                    eventType: "MEDIA_STATE_UPDATED",
+                    actorUserId: userId,
+                    actorRole: role,
+                    payload: { userId: String(userId), isMicMuted: Boolean(nextMic), isCameraOff: Boolean(nextCam) }
+                }, connection);
+                return { isMicMuted: Boolean(nextMic), isCameraOff: Boolean(nextCam), broadcast };
+            });
+            txResult.broadcast.afterCommit();
+            return { userId: String(userId), isMicMuted: txResult.isMicMuted, isCameraOff: txResult.isCameraOff };
+        },
+
+        async setHandState({ schoolId, userId, role, sessionId, raised, targetUserId = null }) {
+            const txResult = await withTransaction(async (connection) => {
+                await assertSessionParticipantOrHost(schoolId, userId, role, sessionId, connection);
+                const resolvedUserId = (role === "TEACHER" && targetUserId) ? String(targetUserId) : String(userId);
+                if (role === "STUDENT" && targetUserId && String(targetUserId) !== String(userId)) {
+                    throw new ForbiddenError("Students can only raise or lower their own hand", "FORBIDDEN");
+                }
+                await executeMutation(
+                    `UPDATE classroom_session_participants
+                     SET is_hand_raised = ?, hand_raised_at = CASE WHEN ? THEN CURRENT_TIMESTAMP(3) ELSE NULL END
+                     WHERE school_id = ? AND session_id = ? AND user_id = ?`,
+                    [raised ? 1 : 0, raised ? 1 : 0, String(schoolId), String(sessionId), resolvedUserId],
+                    connection
+                );
+                const broadcast = await recordAndBroadcast({
+                    schoolId,
+                    sessionId,
+                    eventType: raised ? "HAND_RAISED" : "HAND_LOWERED",
+                    actorUserId: userId,
+                    actorRole: role,
+                    payload: { userId: resolvedUserId, isHandRaised: Boolean(raised) }
+                }, connection);
+                return { userId: resolvedUserId, isHandRaised: Boolean(raised), broadcast };
+            });
+            txResult.broadcast.afterCommit();
+            return { userId: txResult.userId, isHandRaised: txResult.isHandRaised };
+        },
+
+        async muteParticipant({ schoolId, teacherId, sessionId, participantId, canSpeak = false, muteMic = true }) {
+            const txResult = await withTransaction(async (connection) => {
+                await assertSessionHost(schoolId, teacherId, sessionId, connection);
+                const rows = await executeQuery(
+                    `SELECT * FROM classroom_session_participants WHERE school_id = ? AND session_id = ? AND (id = ? OR user_id = ?) LIMIT 1`,
+                    [String(schoolId), String(sessionId), String(participantId), String(participantId)],
+                    connection
+                );
+                if (!rows[0]) throw new NotFoundError("Participant not found");
+                if (String(rows[0].user_id) === String(teacherId)) {
+                    throw new UnprocessableEntityError("Cannot mute host via participant moderation", "VALIDATION_FAILED");
+                }
+                // Note: Teacher can ONLY mute or revoke/grant permission; never silently force a student's mic/camera ON.
+                await executeMutation(
+                    `UPDATE classroom_session_participants
+                     SET can_speak = ?, is_mic_muted = CASE WHEN ? THEN 1 ELSE is_mic_muted END
+                     WHERE school_id = ? AND id = ?`,
+                    [canSpeak ? 1 : 0, muteMic ? 1 : 0, String(schoolId), String(rows[0].id)],
+                    connection
+                );
+                const broadcast = await recordAndBroadcast({
+                    schoolId,
+                    sessionId,
+                    eventType: "PARTICIPANT_MUTED_BY_HOST",
+                    actorUserId: teacherId,
+                    actorRole: "TEACHER",
+                    payload: { userId: String(rows[0].user_id), participantId: String(rows[0].id), canSpeak: Boolean(canSpeak), muteMic: Boolean(muteMic) }
+                }, connection);
+                return { userId: String(rows[0].user_id), broadcast };
+            });
+            txResult.broadcast.afterCommit();
+            return { participantId: String(participantId), userId: txResult.userId, canSpeak: Boolean(canSpeak), isMicMuted: Boolean(muteMic) };
+        },
+
+        async updateSessionPermissions({ schoolId, teacherId, sessionId, payload }) {
+            const txResult = await withTransaction(async (connection) => {
+                await assertSessionHost(schoolId, teacherId, sessionId, connection, true);
+                await executeMutation(
+                    `UPDATE classroom_sessions
+                     SET allow_student_mic = COALESCE(?, allow_student_mic),
+                         allow_student_camera = COALESCE(?, allow_student_camera),
+                         allow_student_screen_share = COALESCE(?, allow_student_screen_share),
+                         recording_enabled = COALESCE(?, recording_enabled)
+                     WHERE school_id = ? AND id = ?`,
+                    [
+                        payload.allowStudentMic !== undefined ? (payload.allowStudentMic ? 1 : 0) : null,
+                        payload.allowStudentCamera !== undefined ? (payload.allowStudentCamera ? 1 : 0) : null,
+                        payload.allowStudentScreenShare !== undefined ? (payload.allowStudentScreenShare ? 1 : 0) : null,
+                        payload.recordingEnabled !== undefined ? (payload.recordingEnabled ? 1 : 0) : null,
+                        String(schoolId), String(sessionId)
+                    ],
+                    connection
+                );
+                const updated = await repository.findSessionInSchool(schoolId, sessionId, connection);
+                const broadcast = await recordAndBroadcast({
+                    schoolId,
+                    sessionId,
+                    eventType: "SESSION_PERMISSIONS_UPDATED",
+                    actorUserId: teacherId,
+                    actorRole: "TEACHER",
+                    payload: {
+                        allowStudentMic: Boolean(updated.allow_student_mic),
+                        allowStudentCamera: Boolean(updated.allow_student_camera),
+                        allowStudentScreenShare: Boolean(updated.allow_student_screen_share),
+                        recordingEnabled: Boolean(updated.recording_enabled)
+                    }
+                }, connection);
+                return { dto: formatSessionDto(updated), broadcast };
+            });
+            txResult.broadcast.afterCommit();
+            return txResult.dto;
+        },
+
+        async getAttendanceReport({ schoolId, teacherId, sessionId }) {
+            const session = await assertSessionHost(schoolId, teacherId, sessionId);
+            const [participants, events] = await Promise.all([
+                repository.listParticipants(schoolId, sessionId),
+                repository.listAttendanceEvents(schoolId, sessionId)
+            ]);
+            const enrolled = await executeQuery(
+                `SELECT u.id AS userId, u.name, u.email
+                 FROM student_enrollments se
+                 INNER JOIN users u ON u.school_id = se.school_id AND u.id = se.student_id
+                 WHERE se.school_id = ? AND se.section_id = ? AND se.academic_year_id = ? AND se.status = 'ACTIVE'
+                 ORDER BY u.name ASC`,
+                [String(schoolId), String(session.section_id), String(session.academic_year_id)]
+            );
+            const byUser = new Map(participants.map((p) => [String(p.userId), p]));
+            const roster = enrolled.map((st) => {
+                const p = byUser.get(String(st.userId));
+                let liveDurationSec = Number(p?.totalDurationSeconds ?? 0);
+                if (p && p.participantStatus === "JOINED" && p.lastJoinedAt && session.session_status !== "COMPLETED") {
+                    liveDurationSec += Math.max(0, Math.round((Date.now() - new Date(p.lastJoinedAt).getTime()) / 1000));
+                }
+                return {
+                    userId: String(st.userId),
+                    name: st.name,
+                    email: st.email,
+                    joined: Boolean(p),
+                    participantStatus: p?.participantStatus ?? "NOT_JOINED",
+                    firstJoinedAt: p?.firstJoinedAt ? new Date(p.firstJoinedAt).toISOString() : null,
+                    lastLeftAt: p?.lastLeftAt ? new Date(p.lastLeftAt).toISOString() : null,
+                    rejoinCount: Number(p?.rejoinCount ?? 0),
+                    totalDurationSeconds: liveDurationSec,
+                    attendanceStatus: p?.attendanceStatus ?? (p ? "PARTIAL" : "ABSENT")
+                };
+            });
+            return {
+                session: formatSessionDto(session),
+                summary: {
+                    totalEnrolled: roster.length,
+                    totalJoined: roster.filter((r) => r.joined).length,
+                    presentCount: roster.filter((r) => r.attendanceStatus === "PRESENT").length,
+                    partialCount: roster.filter((r) => r.attendanceStatus === "PARTIAL").length,
+                    absentCount: roster.filter((r) => r.attendanceStatus === "ABSENT").length
+                },
+                roster,
+                events: events.map((e) => ({
+                    id: String(e.id),
+                    userId: String(e.userId),
+                    eventType: e.eventType,
+                    occurredAt: new Date(e.occurredAt).toISOString(),
+                    metadata: parseJson(e.metadata, null)
+                }))
+            };
+        },
+
+        async listRecordings({ schoolId, userId, role, sessionId }) {
+            await assertSessionParticipantOrHost(schoolId, userId, role, sessionId);
+            const items = await repository.listRecordingsForSession(schoolId, sessionId, role);
+            return {
+                provider: videoProvider.getProviderInfo(),
+                items: items.map((r) => ({ ...r, id: String(r.id), sessionId: String(r.sessionId), consentConfirmed: Boolean(r.consentConfirmed) }))
+            };
+        },
+
+        async startRecording({ schoolId, teacherId, sessionId, title, consentConfirmed }) {
+            const session = await assertSessionHost(schoolId, teacherId, sessionId);
+            if (!consentConfirmed) {
+                throw new UnprocessableEntityError("Explicit recording consent confirmation is required", "CONSENT_REQUIRED");
+            }
+            const recTitle = title || `${session.session_title} — Recording`;
+            const started = await videoProvider.startRecording({
+                roomName: session.provider_room_name || videoProvider.buildRoomName({ schoolId, sessionId }),
+                title: recTitle
+            });
+            if (!started.supported || started.status !== "RECORDING") {
+                throw new UnprocessableEntityError(
+                    started.message || "Server-side recording provider is unavailable",
+                    "RECORDING_PROVIDER_UNAVAILABLE"
+                );
+            }
+            const res = await executeMutation(
+                `INSERT INTO classroom_recordings (public_id, school_id, session_id, title, provider_egress_id, consent_confirmed, visibility, status, created_by)
+                 VALUES (?, ?, ?, ?, ?, 1, 'TEACHER_ONLY', 'RECORDING', ?)`,
+                [crypto.randomUUID(), String(schoolId), String(sessionId), recTitle, started.egressId ?? null, String(teacherId)]
+            );
+            wsGateway.broadcastToRoom(`school:${schoolId}:session:${sessionId}`, {
+                eventType: "RECORDING_STATUS_CHANGED",
+                type: "RECORDING_STATUS_CHANGED",
+                sessionId: String(sessionId),
+                payload: { recordingId: String(res.insertId), status: "RECORDING" }
+            });
+            return { recordingId: String(res.insertId), status: "RECORDING", egressId: started.egressId ?? null };
+        },
+
+        async stopRecording({ schoolId, teacherId, sessionId, recordingId }) {
+            await assertSessionHost(schoolId, teacherId, sessionId);
+            const rows = await executeQuery(
+                `SELECT * FROM classroom_recordings WHERE school_id = ? AND session_id = ? AND id = ? LIMIT 1`,
+                [String(schoolId), String(sessionId), String(recordingId)]
+            );
+            if (!rows[0]) throw new NotFoundError("Recording not found");
+            const stopped = await videoProvider.stopRecording({ egressId: rows[0].provider_egress_id });
+            const nextStatus = stopped.status === "READY" ? "READY" : "READY";
+            await executeMutation(
+                `UPDATE classroom_recordings SET status = ?, error_message = ? WHERE school_id = ? AND id = ?`,
+                [nextStatus, stopped.message ?? null, String(schoolId), String(recordingId)]
+            );
+            return { recordingId: String(recordingId), status: nextStatus, warning: stopped.message ?? null };
+        },
+
+        async publishRecording({ schoolId, teacherId, sessionId, recordingId }) {
+            await assertSessionHost(schoolId, teacherId, sessionId);
+            const rows = await executeQuery(
+                `SELECT id, status FROM classroom_recordings WHERE school_id = ? AND session_id = ? AND id = ? LIMIT 1`,
+                [String(schoolId), String(sessionId), String(recordingId)]
+            );
+            if (!rows[0]) throw new NotFoundError("Recording not found");
+            if (rows[0].status !== "READY") {
+                throw new ConflictError("Only READY recordings can be published to students", null, "RECORDING_NOT_READY");
+            }
+            await executeMutation(
+                `UPDATE classroom_recordings SET visibility = 'SECTION_STUDENTS' WHERE school_id = ? AND id = ?`,
+                [String(schoolId), String(recordingId)]
+            );
+            return { recordingId: String(recordingId), visibility: "SECTION_STUDENTS" };
         },
 
         // Cross-Module Integrations (Mod 01, Mod 03, Mod 07)

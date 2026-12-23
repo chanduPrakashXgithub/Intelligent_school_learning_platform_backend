@@ -95,6 +95,48 @@ export const createLiveClassroomController = (service = liveClassroomService) =>
     },
     async getSessionSummary(req, res) {
         return ApiResponse.success(res, await service.getSessionSummary({ schoolId: req.context.schoolId, userId: req.user.userId, role: req.user.role, sessionId: req.validated.params.sessionId }));
+    },
+    async getProviderConfig(req, res) {
+        return ApiResponse.success(res, service.getProviderConfig());
+    },
+    async issueMediaToken(req, res) {
+        return ApiResponse.success(res, await service.issueMediaToken({ schoolId: req.context.schoolId, userId: req.user.userId, role: req.user.role, sessionId: req.validated.params.sessionId }));
+    },
+    async rescheduleSession(req, res) {
+        return ApiResponse.success(res, await service.rescheduleSession({ schoolId: req.context.schoolId, teacherId: req.user.teacherId, sessionId: req.validated.params.sessionId, ...req.validated.body }));
+    },
+    async setPresentationMode(req, res) {
+        return ApiResponse.success(res, await service.setPresentationMode({ schoolId: req.context.schoolId, teacherId: req.user.teacherId, sessionId: req.validated.params.sessionId, ...req.validated.body }));
+    },
+    async attachStudioLesson(req, res) {
+        return ApiResponse.success(res, await service.attachStudioLesson({ schoolId: req.context.schoolId, teacherId: req.user.teacherId, sessionId: req.validated.params.sessionId, ...req.validated.body }));
+    },
+    async updateMediaState(req, res) {
+        return ApiResponse.success(res, await service.updateMediaState({ schoolId: req.context.schoolId, userId: req.user.userId, role: req.user.role, sessionId: req.validated.params.sessionId, ...req.validated.body }));
+    },
+    async setHandState(req, res) {
+        return ApiResponse.success(res, await service.setHandState({ schoolId: req.context.schoolId, userId: req.user.userId, role: req.user.role, sessionId: req.validated.params.sessionId, ...req.validated.body }));
+    },
+    async muteParticipant(req, res) {
+        return ApiResponse.success(res, await service.muteParticipant({ schoolId: req.context.schoolId, teacherId: req.user.teacherId, ...req.validated.params, ...req.validated.body }));
+    },
+    async updateSessionPermissions(req, res) {
+        return ApiResponse.success(res, await service.updateSessionPermissions({ schoolId: req.context.schoolId, teacherId: req.user.teacherId, sessionId: req.validated.params.sessionId, payload: req.validated.body }));
+    },
+    async getAttendanceReport(req, res) {
+        return ApiResponse.success(res, await service.getAttendanceReport({ schoolId: req.context.schoolId, teacherId: req.user.teacherId, sessionId: req.validated.params.sessionId }));
+    },
+    async listRecordings(req, res) {
+        return ApiResponse.success(res, await service.listRecordings({ schoolId: req.context.schoolId, userId: req.user.userId, role: req.user.role, sessionId: req.validated.params.sessionId }));
+    },
+    async startRecording(req, res) {
+        return ApiResponse.success(res, await service.startRecording({ schoolId: req.context.schoolId, teacherId: req.user.teacherId, sessionId: req.validated.params.sessionId, ...req.validated.body }), {}, 201);
+    },
+    async stopRecording(req, res) {
+        return ApiResponse.success(res, await service.stopRecording({ schoolId: req.context.schoolId, teacherId: req.user.teacherId, ...req.validated.params }));
+    },
+    async publishRecording(req, res) {
+        return ApiResponse.success(res, await service.publishRecording({ schoolId: req.context.schoolId, teacherId: req.user.teacherId, ...req.validated.params }));
     }
 });
 

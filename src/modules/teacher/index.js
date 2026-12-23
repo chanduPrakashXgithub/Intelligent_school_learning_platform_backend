@@ -8,6 +8,8 @@ import teacherAnalyticsRoutes from "./routes/teacher-analytics.routes.js";
 import teacherProfileRoutes from "./routes/teacher-profile.routes.js";
 import teacherCommunicationRoutes from "./routes/teacher-communication.routes.js";
 import teachingResourcesRoutes from "./routes/teaching-resources.routes.js";
+import lessonStudioRoutes from "../lesson-studio/lesson-studio.routes.js";
+import teacherWorkspaceRoutes from "../lesson-studio/teacher-workspace.routes.js";
 
 /**
  * Routes mounted under `/api/v1/teacher`.
@@ -19,6 +21,8 @@ export function createTeacherRouter() {
     router.use("/", teacherClassesRoutes);
     router.use("/", teacherTimetableRoutes);
     router.use("/", teachingStudioRoutes);
+    router.use("/lesson-studio", lessonStudioRoutes);
+    router.use("/workspace", teacherWorkspaceRoutes);
     router.use("/", teacherProfileRoutes);
     return router;
 }
